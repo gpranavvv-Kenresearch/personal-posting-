@@ -175,6 +175,12 @@ export async function loginToInstapaper(options?: { nickname?: string }): Promis
   }
 
   if (!(await isLoggedIn(page))) {
+    // Headless (daemon) runs have nobody to press Enter — waiting here hung the whole
+    // batch forever (Instapaper 1/3 stuck on "shrey", 2026-10-05). Fail fast with the fix.
+    if (process.env.HEADLESS !== 'false') {
+      await closeInstapaperBrowser();
+      throw new Error(`Instapaper session for "${account.nickname}" is logged out — log in again: npx tsx src/browser/instapaper/login.ts --nickname ${account.nickname}`);
+    }
     console.log('   ⏳ Not detected as logged in yet.');
     await waitForEnter('   If you need to finish logging in manually (captcha, 2FA, etc.), do so now, then press Enter here... ');
   }
@@ -194,6 +200,7 @@ async function main() {
   const nickIdx = args.indexOf('--nickname');
   const nickname = nickIdx !== -1 ? args[nickIdx + 1] : undefined;
   console.log(`\n🔐 Instapaper Login${nickname ? ` (${nickname})` : ''}`);
+  process.env.HEADLESS = 'false'; // manual login needs a real window
   try {
     await loginToInstapaper({ nickname });
     console.log('\n✅ Session saved. Press Ctrl+C to exit.');

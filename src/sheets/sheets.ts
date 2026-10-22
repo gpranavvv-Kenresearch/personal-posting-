@@ -451,7 +451,7 @@ function mapRow(row: string[], colMap: ColMap, rowIndex: number, sheetType: Shee
   return {
     rowIndex,
     sheetType,
-    title:            g(colMap, 'Blog Title', 'blog title', 'Title', 'title', 'Main Title'),
+    title:            g(colMap, 'Blog Title', 'blog title', 'Title', 'title', 'Main Title', 'Report Title', 'report title'),
     seedKeyword:      g(colMap, 'Seed Keyword', 'seed keyword', 'seedKeyword'),
     descriptionTitle: g(colMap, 'Blog SEO Title', 'blog seo title', 'Title', 'title', 'Main Title'),
     description:      g(colMap, 'Blog Description', 'blog description', 'Blog SEO Description', 'blog seo description', 'Description', 'description'),
@@ -1074,17 +1074,18 @@ export async function getNewLogicRowsNeedingSocialPostImage(limit: number = 10):
 
   const rows: string[][] = res.data.values ?? [];
   const titleIdx = col(colMap, 'Title', 'title') ?? -1;
+  const reportTitleIdx = col(colMap, 'Report Title', 'report title') ?? -1; // fed rows only have this one
   const pathIdx = col(colMap, 'Social Post Image Path', 'social post image path') ?? -1;
 
-  if (titleIdx === -1) {
-    console.warn('   ⚠️ [social-image] "Title" column not found on "New Logic" tab — cannot pick rows.');
+  if (titleIdx === -1 && reportTitleIdx === -1) {
+    console.warn('   ⚠️ [social-image] "Title"/"Report Title" column not found on "New Logic" tab — cannot pick rows.');
     return [];
   }
 
   const pending: SheetRow[] = [];
   for (let i = 1; i < rows.length && pending.length < limit; i++) {
     const row = rows[i];
-    const title = (row[titleIdx] ?? '').trim();
+    const title = ((titleIdx >= 0 ? row[titleIdx] : '') || (reportTitleIdx >= 0 ? row[reportTitleIdx] : '') || '').trim();
     const existingPath = pathIdx >= 0 ? (row[pathIdx] ?? '').trim() : '';
     if (!title || existingPath) continue;
     pending.push(mapRow(row, colMap, i + 1, 'newLogic'));
@@ -2203,7 +2204,8 @@ const PLATFORM_COLUMNS = {
 
 export type PlatformColumnName = keyof typeof PLATFORM_COLUMNS;
 
-export async function getRowsNeedingPlatformColumn(platform: PlatformColumnName, limit: number): Promise<SheetRow[]> {
+/** opts.requireImage: only pick rows that already have an "Images URL" — the image check happens WHILE picking, so a platform that needs images (Instagram) gets `limit` image rows instead of the image rows among the first `limit` unposted ones. */
+export async function getRowsNeedingPlatformColumn(platform: PlatformColumnName, limit: number, opts: { requireImage?: boolean } = {}): Promise<SheetRow[]> {
   const cols = PLATFORM_COLUMNS[platform];
   const sheets = await getSheetsClient();
   const colMap = await getColumnMap(sheets);
@@ -2216,6 +2218,7 @@ export async function getRowsNeedingPlatformColumn(platform: PlatformColumnName,
   const titleIdx = col(colMap, 'Title', 'title') ?? -1;
   const targetUrlIdx = col(colMap, 'Target URL', 'target url', 'targetUrl', 'URL', 'url') ?? -1;
   const statusIdx = col(colMap, cols.status) ?? -1;
+  const imageIdx = opts.requireImage ? (col(colMap, 'Images URL', 'images url', 'Image URL', 'image url') ?? -1) : -2;
 
   if (statusIdx === -1) {
     console.warn(`   ⚠️ [${platform} Column] "${cols.status}" column not found — cannot pick rows.`);
@@ -2229,6 +2232,7 @@ export async function getRowsNeedingPlatformColumn(platform: PlatformColumnName,
     const targetUrl = targetUrlIdx >= 0 ? (row[targetUrlIdx] ?? '').trim() : '';
     const statusFilled = (row[statusIdx] ?? '').trim();
     if (!title || !targetUrl || statusFilled) continue;
+    if (imageIdx !== -2 && (imageIdx === -1 || !(row[imageIdx] ?? '').trim())) continue;
     results.push(mapRow(row, colMap, i + 1, 'social'));
   }
 
@@ -3043,6 +3047,70 @@ async function getRowsNeedingSlot(slot: 1 | 2 | 3, limit: number): Promise<Sheet
   return results;
 }
 
+// ──── Feed-row writer: fill the first EMPTY rows, never append below ─────────
+// The sheets often have pre-filled cells further down (e.g. Name / New Name
+// round-robin columns), so values.append (which lands after the last row with
+// ANY data) would put fed URLs below that block and misalign them from their
+// names. Instead: scan the Target URL column for empty rows (within the grid)
+// and write ONLY the url/title/(report tab) cells there. Other columns are
+// never touched. Any rows that don't fit in the existing grid are appended.
+async function writeFeedRowsIntoEmptySlots(
+  sheets: any,
+  sheetConfig: { id: string; name: string },
+  urlIdx: number,
+  items: { cells: { idx: number; value: string }[] }[],
+  label: string,
+): Promise<number> {
+  const urlLetter = colToLetter(urlIdx);
+  const colRes: any = await withRetry(() => sheets.spreadsheets.values.get({
+    spreadsheetId: sheetConfig.id,
+    range: `${sheetConfig.name}!${urlLetter}1:${urlLetter}`,
+  }), `${label}:urlColumn`);
+  const urlCol: string[][] = colRes.data.values ?? [];
+
+  const meta: any = await withRetry(() => sheets.spreadsheets.get({
+    spreadsheetId: sheetConfig.id,
+    fields: 'sheets(properties(title,gridProperties(rowCount)))',
+  }), `${label}:gridSize`);
+  const gridRows: number = meta.data.sheets?.find((sh: any) => sh.properties?.title === sheetConfig.name)
+    ?.properties?.gridProperties?.rowCount ?? urlCol.length;
+
+  const emptyRows: number[] = [];
+  for (let r = 2; r <= gridRows && emptyRows.length < items.length; r++) {
+    if (!(urlCol[r - 1]?.[0] ?? '').trim()) emptyRows.push(r);
+  }
+
+  const data = emptyRows.flatMap((row, i) =>
+    items[i].cells.map(c => ({ range: `${sheetConfig.name}!${colToLetter(c.idx)}${row}`, values: [[c.value]] })));
+  if (data.length > 0) {
+    await withRetry(() => sheets.spreadsheets.values.batchUpdate({
+      spreadsheetId: sheetConfig.id,
+      requestBody: { valueInputOption: 'RAW', data },
+    }), `${label}:write`);
+    console.log(`   📄 [${label}] Wrote ${emptyRows.length} row(s) into empty rows ${emptyRows[0]}–${emptyRows[emptyRows.length - 1]}.`);
+  }
+
+  // Overflow beyond the current grid: append (no pre-filled data can exist there).
+  const leftover = items.slice(emptyRows.length);
+  if (leftover.length > 0) {
+    const maxCol = Math.max(...leftover.flatMap(it => it.cells.map(c => c.idx))) + 1;
+    const values = leftover.map(it => {
+      const arr: string[] = Array(maxCol).fill('');
+      for (const c of it.cells) arr[c.idx] = c.value;
+      return arr;
+    });
+    await withRetry(() => sheets.spreadsheets.values.append({
+      spreadsheetId: sheetConfig.id,
+      range: `${sheetConfig.name}!A:A`,
+      valueInputOption: 'RAW',
+      insertDataOption: 'INSERT_ROWS',
+      requestBody: { values },
+    }), `${label}:append`);
+    console.log(`   📄 [${label}] Appended ${leftover.length} overflow row(s) past the grid.`);
+  }
+  return items.length;
+}
+
 // ──── RSS/Distributed-URL feeder: write into New Logic (blank content) ─────
 // Writes Target URL + Title only — Blog Content stays blank for blogGenLoop
 // to fill in later. "Report Tab" records where the URL came from ("RSS" or
@@ -3061,7 +3129,8 @@ export async function appendNewLogicFeedRows(rows: NewLogicFeedRow[]): Promise<n
   const colMap = await getColumnMap(sheets, sheetConfig.id, sheetConfig.name);
 
   const urlIdx = col(colMap, 'Target URL', 'target url');
-  const titleIdx = col(colMap, 'Title', 'title');
+  // Fed report names go in "Report Title" (the generated blog title lives in "Title"); fall back to "Title" only if that column doesn't exist.
+  const titleIdx = col(colMap, 'Report Title', 'report title') ?? col(colMap, 'Title', 'title');
   const reportTabIdx = col(colMap, 'Report Tab', 'report tab');
 
   if (urlIdx === undefined) {
@@ -3069,24 +3138,13 @@ export async function appendNewLogicFeedRows(rows: NewLogicFeedRow[]): Promise<n
     return 0;
   }
 
-  const maxCol = Math.max(urlIdx, titleIdx ?? 0, reportTabIdx ?? 0) + 1;
-  const data = rows.map(r => {
-    const arr = Array(maxCol).fill('');
-    arr[urlIdx] = r.url;
-    if (titleIdx !== undefined) arr[titleIdx] = r.title;
-    if (reportTabIdx !== undefined) arr[reportTabIdx] = r.sourceTag;
-    return arr;
-  });
-
-  await withRetry(() => sheets.spreadsheets.values.append({
-    spreadsheetId: sheetConfig.id,
-    range: `${sheetConfig.name}!A:A`,
-    valueInputOption: 'RAW',
-    insertDataOption: 'INSERT_ROWS',
-    requestBody: { values: data },
-  }), 'appendNewLogicFeedRows');
-  console.log(`   📄 [New Logic Feed] Appended ${rows.length} row(s).`);
-  return rows.length;
+  return writeFeedRowsIntoEmptySlots(sheets, sheetConfig, urlIdx, rows.map(r => ({
+    cells: [
+      { idx: urlIdx, value: r.url },
+      ...(titleIdx !== undefined ? [{ idx: titleIdx, value: r.title }] : []),
+      ...(reportTabIdx !== undefined ? [{ idx: reportTabIdx, value: r.sourceTag }] : []),
+    ],
+  })), 'New Logic Feed');
 }
 
 // ──── RSS/Distributed-URL feeder: write into Social Media (with Name) ──────
@@ -3107,51 +3165,21 @@ export async function appendSocialMediaFeedRows(rows: SocialMediaFeedRow[]): Pro
   const colMap = await getColumnMap(sheets, sheetConfig.id, sheetConfig.name);
 
   const urlIdx = col(colMap, 'Target URL', 'target url', 'targetUrl', 'URL', 'url');
+  // Social Media tab: the report name goes in "Title".
   const titleIdx = col(colMap, 'Title', 'title');
-  const nameIdx = col(colMap, 'Name', 'name');
-
   if (urlIdx === undefined) {
     console.warn('   ⚠️ [Social Media Feed] "Target URL"/"targetUrl" column not found — cannot append.');
     return 0;
   }
 
-  // Continue the round-robin from however many rows already have a Name, same pattern as getRowsNeedingSlot.
-  let assignedCount = 0;
-  if (nameIdx !== undefined) {
-    const existing = await withRetry(() => sheets.spreadsheets.values.get({
-      spreadsheetId: sheetConfig.id,
-      range: `${sheetConfig.name}!A:A`,
-    }), 'appendSocialMediaFeedRows:countRows');
-    const totalRows = (existing.data.values?.length ?? 1) - 1;
-    if (totalRows > 0) {
-      const nameCol = await withRetry(() => sheets.spreadsheets.values.get({
-        spreadsheetId: sheetConfig.id,
-        range: `${sheetConfig.name}!${colToLetter(nameIdx)}2:${colToLetter(nameIdx)}${totalRows + 1}`,
-      }), 'appendSocialMediaFeedRows:nameColumn');
-      assignedCount = (nameCol.data.values ?? []).filter(r => (r[0] ?? '').trim()).length;
-    }
-  }
-
-  const maxCol = Math.max(urlIdx, titleIdx ?? 0, nameIdx ?? 0) + 1;
-  const data = rows.map((r, i) => {
-    const arr = Array(maxCol).fill('');
-    arr[urlIdx] = r.url;
-    if (titleIdx !== undefined) arr[titleIdx] = r.title;
-    if (nameIdx !== undefined) {
-      arr[nameIdx] = NEW_LOGIC_ACCOUNT_NAMES_15[(assignedCount + i) % NEW_LOGIC_ACCOUNT_NAMES_15.length];
-    }
-    return arr;
-  });
-
-  await withRetry(() => sheets.spreadsheets.values.append({
-    spreadsheetId: sheetConfig.id,
-    range: `${sheetConfig.name}!A:A`,
-    valueInputOption: 'RAW',
-    insertDataOption: 'INSERT_ROWS',
-    requestBody: { values: data },
-  }), 'appendSocialMediaFeedRows');
-  console.log(`   📄 [Social Media Feed] Appended ${rows.length} row(s).`);
-  return rows.length;
+  // Writes only URL + Title into the first empty rows — Name is pre-assigned
+  // in the sheet and must not be touched here.
+  return writeFeedRowsIntoEmptySlots(sheets, sheetConfig, urlIdx, rows.map(r => ({
+    cells: [
+      { idx: urlIdx, value: r.url },
+      ...(titleIdx !== undefined ? [{ idx: titleIdx, value: r.title }] : []),
+    ],
+  })), 'Social Media Feed');
 }
 
 // Medium shares slot 1 of the New Logic 3-slot system with Linkmate,
@@ -3160,6 +3188,20 @@ export async function appendSocialMediaFeedRows(rows: SocialMediaFeedRow[]): Pro
 // dedicated Medium Status/Post URL columns).
 export async function getRowsForContinuousMediumPosting(limit: number = 25): Promise<SheetRow[]> {
   return getRowsNeedingSlot(1, limit);
+}
+
+// archive.org and MediaFire both use New Logic slot 3 ("Blog Platform 3"/"Blog
+// URL 3"), shared with HackMD/WordPress/Dev.to/4shared/Telegraph.
+export async function getRowsForContinuousArchiveOrgPosting(limit: number = 15): Promise<SheetRow[]> {
+  return getRowsNeedingSlot(3, limit);
+}
+
+export async function getRowsForContinuousFigsharePosting(limit: number = 15): Promise<SheetRow[]> {
+  return getRowsNeedingSlot(3, limit);
+}
+
+export async function getRowsForContinuousMediaFirePosting(limit: number = 15): Promise<SheetRow[]> {
+  return getRowsNeedingSlot(3, limit);
 }
 
 export async function getRowsForContinuousLinkmatePosting(limit: number = 15): Promise<SheetRow[]> {
@@ -4192,12 +4234,12 @@ export async function saveUnifiedFourSharedResult(
 }
 
 // ──── Tistory Posting ───────────────────────────────────────────────────────────
-// Tistory shares slot 3 of the New Logic 3-slot system with HackMD,
-// WordPress, and Dev.to — same row pool, same "Blog Platform 3"/"Blog
-// URL 3" shared columns, written via saveSlotResult() (not its own
+// Tistory shares slot 2 of the New Logic 3-slot system with Google Sites,
+// Calisthenics, Notion, LinkedIn Pulse and PdfHost — same row pool, same "Blog Platform 2"/"Blog
+// URL 2" shared columns, written via saveSlotResult() (not its own
 // dedicated Tistory Status/Post URL columns).
 export async function getRowsForContinuousTistoryPosting(limit: number = 15): Promise<SheetRow[]> {
-  return getRowsNeedingSlot(3, limit);
+  return getRowsNeedingSlot(2, limit);
 }
 
 // ──── Mastodon Posting ──────────────────────────────────────────────────────────
@@ -4449,6 +4491,15 @@ const NEWSLETTER_CAMPAIGN_HEADERS = [
   'Report URL 1', 'Report URL 2', 'Report URL 3', 'Report URL 4',
   'Prospect Emails', 'Generated Subject', 'Generated Content',
   'Status', 'Error', 'Batch', 'Recipients Sent', 'Sent At',
+  // Added 2026-10-05 for the master-prompt, lead-matched pipeline. Only "Report URL 1"
+  // is used now (one report per campaign row); "Prospect Emails" is no longer read —
+  // recipients come from the "Sample Report Leads" tab, matched by Industry.
+  'Target Industries', 'Sample Report Link', 'Sender Name', 'Sender Designation',
+  'Approved', 'Recipient Limit', 'Generated Analysis', 'Sent Count',
+  // Added 2026-10-11 for the industry-grouped flow (planBatch.ts): one campaign row per industry,
+  // sent ONLY to the leads chosen when the plan was made ("Planned Lead Rows" = row numbers in the
+  // "Sample Report Leads" tab, so this tab holds no personal data).
+  'Industry', 'Plan Batch', 'Planned Lead Rows', 'Lead Count',
 ];
 
 export interface NewsletterCampaignRow {
@@ -4457,9 +4508,26 @@ export interface NewsletterCampaignRow {
   prospectEmailsRaw: string;
   generatedSubject: string;
   generatedContent: string;
+  status: string;
+  targetIndustries: string[];
+  sampleReportLink: string;
+  senderName: string;
+  senderDesignation: string;
+  approved: boolean;
+  recipientLimit: number; // 0 = use the run default
+  sentCount: number;
+  industry: string;          // single industry this row's email is for (industry-grouped flow); '' for legacy rows
+  planBatch: string;
+  plannedLeadRows: number[]; // row numbers in "Sample Report Leads"; empty = legacy behaviour (match by Target Industries)
 }
 
-/** Creates the "Newsletter" tab with its header row if it doesn't exist yet. Safe to call repeatedly. */
+function colLetter(idx0: number): string {
+  let n = idx0 + 1, s = '';
+  while (n > 0) { const r = (n - 1) % 26; s = String.fromCharCode(65 + r) + s; n = Math.floor((n - 1) / 26); }
+  return s;
+}
+
+/** Creates the "Newsletter" tab if missing, and appends any header columns the pipeline needs that the tab doesn't have yet. Safe to call repeatedly. */
 async function ensureNewsletterCampaignSheet(sheets: any): Promise<void> {
   const cfg = getSheetConfig('newsletterCampaign');
   const meta = await withRetry(() => sheets.spreadsheets.get({
@@ -4468,7 +4536,23 @@ async function ensureNewsletterCampaignSheet(sheets: any): Promise<void> {
   }), 'ensureNewsletterCampaignSheet:meta');
 
   const exists = meta.data.sheets?.some((s: any) => s.properties?.title === cfg.name);
-  if (exists) return;
+  if (exists) {
+    const hr = await withRetry(() => sheets.spreadsheets.values.get({
+      spreadsheetId: cfg.id, range: `${cfg.name}!1:1`,
+    }), 'ensureNewsletterCampaignSheet:headerRead');
+    const have: string[] = (hr.data.values?.[0] ?? []).map((h: any) => String(h).trim().toLowerCase());
+    const missing = NEWSLETTER_CAMPAIGN_HEADERS.filter(h => !have.includes(h.toLowerCase()));
+    if (missing.length > 0) {
+      console.log(`   📐 Adding ${missing.length} column(s) to "${cfg.name}": ${missing.join(', ')}`);
+      await withRetry(() => sheets.spreadsheets.values.update({
+        spreadsheetId: cfg.id,
+        range: `${cfg.name}!${colLetter(have.length)}1`,
+        valueInputOption: 'RAW',
+        requestBody: { values: [missing] },
+      }), 'ensureNewsletterCampaignSheet:addColumns');
+    }
+    return;
+  }
 
   console.log(`   📐 Creating "${cfg.name}" tab...`);
   await withRetry(() => sheets.spreadsheets.batchUpdate({
@@ -4485,101 +4569,84 @@ async function ensureNewsletterCampaignSheet(sheets: any): Promise<void> {
   console.log(`   ✅ "${cfg.name}" tab created with header row.`);
 }
 
-/** One-time setup: creates the "Newsletter" tab now, without needing a row to trigger it. Safe to call repeatedly. */
+/** One-time setup: creates/extends the "Newsletter" tab now, without needing a row to trigger it. Safe to call repeatedly. */
 export async function createNewsletterCampaignTabIfMissing(): Promise<void> {
   const sheets = await getSheetsClient();
   await ensureNewsletterCampaignSheet(sheets);
 }
 
-/** Rows with at least Report URL 1 filled in but no Generated Content yet — ready for ChatGPT generation. */
-export async function getNewsletterCampaignRowsNeedingGeneration(limit: number = 5): Promise<NewsletterCampaignRow[]> {
+async function readNewsletterCampaignRows(): Promise<NewsletterCampaignRow[]> {
   const sheets = await getSheetsClient();
   const cfg = getSheetConfig('newsletterCampaign');
   await ensureNewsletterCampaignSheet(sheets);
   const colMap = await getColumnMap(sheets, cfg.id, cfg.name);
 
-  const url1Idx = col(colMap, 'Report URL 1', 'report url 1');
-  const url2Idx = col(colMap, 'Report URL 2', 'report url 2');
-  const url3Idx = col(colMap, 'Report URL 3', 'report url 3');
-  const url4Idx = col(colMap, 'Report URL 4', 'report url 4');
-  const emailsIdx = col(colMap, 'Prospect Emails', 'prospect emails');
-  const subjectIdx = col(colMap, 'Generated Subject', 'generated subject');
-  const contentIdx = col(colMap, 'Generated Content', 'generated content');
-  if (url1Idx === undefined || contentIdx === undefined) return [];
-
   const res = await withRetry(() => sheets.spreadsheets.values.get({
     spreadsheetId: cfg.id, range: `${cfg.name}!A:Z`,
-  }), 'getNewsletterCampaignRowsNeedingGeneration');
+  }), 'readNewsletterCampaignRows');
   const rows: string[][] = res.data.values ?? [];
 
+  const g = (r: string[], ...names: string[]): string => {
+    const idx = col(colMap, ...names);
+    return idx !== undefined ? String(r[idx] ?? '').trim() : '';
+  };
+
   const out: NewsletterCampaignRow[] = [];
-  for (let i = 1; i < rows.length && out.length < limit; i++) {
+  for (let i = 1; i < rows.length; i++) {
     const r = rows[i];
-    const url1 = (r[url1Idx] ?? '').trim();
-    const content = (r[contentIdx] ?? '').trim();
-    if (!url1 || content) continue;
+    if (!r || r.every(c => !String(c ?? '').trim())) continue;
     out.push({
       rowIndex: i + 1,
-      reportUrls: [url1, r[url2Idx!], r[url3Idx!], r[url4Idx!]].map(u => (u ?? '').trim()).filter(Boolean),
-      prospectEmailsRaw: emailsIdx !== undefined ? (r[emailsIdx] ?? '').trim() : '',
-      generatedSubject: subjectIdx !== undefined ? (r[subjectIdx] ?? '').trim() : '',
-      generatedContent: content,
+      reportUrls: [g(r, 'Report URL 1', 'report url 1'), g(r, 'Report URL 2', 'report url 2'), g(r, 'Report URL 3', 'report url 3'), g(r, 'Report URL 4', 'report url 4')].filter(Boolean),
+      prospectEmailsRaw: g(r, 'Prospect Emails', 'prospect emails'),
+      generatedSubject: g(r, 'Generated Subject', 'generated subject'),
+      generatedContent: g(r, 'Generated Content', 'generated content'),
+      status: g(r, 'Status', 'status'),
+      targetIndustries: g(r, 'Target Industries', 'target industries').split(/\s*\|\s*|\n/).map(s => s.trim()).filter(Boolean),
+      sampleReportLink: g(r, 'Sample Report Link', 'sample report link'),
+      senderName: g(r, 'Sender Name', 'sender name'),
+      senderDesignation: g(r, 'Sender Designation', 'sender designation'),
+      approved: /^(yes|y|true|approved|1)$/i.test(g(r, 'Approved', 'approved')),
+      recipientLimit: parseInt(g(r, 'Recipient Limit', 'recipient limit'), 10) || 0,
+      sentCount: parseInt(g(r, 'Sent Count', 'sent count'), 10) || 0,
+      industry: g(r, 'Industry', 'industry'),
+      planBatch: g(r, 'Plan Batch', 'plan batch'),
+      plannedLeadRows: (g(r, 'Planned Lead Rows', 'planned lead rows').match(/\d+/g) ?? []).map(Number),
     });
   }
   return out;
+}
+
+/** Rows with Report URL 1 filled in but no Generated Content yet — ready for ChatGPT generation. */
+export async function getNewsletterCampaignRowsNeedingGeneration(limit: number = 5): Promise<NewsletterCampaignRow[]> {
+  const all = await readNewsletterCampaignRows();
+  return all.filter(r => r.reportUrls.length > 0 && !r.generatedContent).slice(0, limit);
 }
 
 export async function saveNewsletterCampaignGeneratedContent(
   rowIndex: number,
-  result: { subject: string; content: string }
+  result: { subject: string; content: string; targetIndustries?: string[]; analysis?: string; sampleReportLink?: string }
 ): Promise<void> {
   const sheets = await getSheetsClient();
   const cfg = getSheetConfig('newsletterCampaign');
   const colMap = await getColumnMap(sheets, cfg.id, cfg.name);
-  const data = buildUpdates(colMap, rowIndex, [
+  const fields: { names: string[]; value: string }[] = [
     { names: ['Generated Subject', 'generated subject'], value: result.subject },
     { names: ['Generated Content', 'generated content'], value: result.content },
-  ], cfg.name);
+  ];
+  if (result.targetIndustries) fields.push({ names: ['Target Industries', 'target industries'], value: result.targetIndustries.join(' | ') });
+  if (result.analysis !== undefined) fields.push({ names: ['Generated Analysis', 'generated analysis'], value: result.analysis.slice(0, 45000) });
+  if (result.sampleReportLink) fields.push({ names: ['Sample Report Link', 'sample report link'], value: result.sampleReportLink });
+  const data = buildUpdates(colMap, rowIndex, fields, cfg.name);
   await batchWrite(sheets, data, cfg.id);
 }
 
-/** Rows with Generated Content filled in but no Status yet — ready to send. */
+/** Rows that are generated, marked Approved, and not finished (Status blank or "partial") — ready to send. */
 export async function getNewsletterCampaignRowsReadyToSend(limit: number = 5): Promise<NewsletterCampaignRow[]> {
-  const sheets = await getSheetsClient();
-  const cfg = getSheetConfig('newsletterCampaign');
-  await ensureNewsletterCampaignSheet(sheets);
-  const colMap = await getColumnMap(sheets, cfg.id, cfg.name);
-
-  const url1Idx = col(colMap, 'Report URL 1', 'report url 1');
-  const url2Idx = col(colMap, 'Report URL 2', 'report url 2');
-  const url3Idx = col(colMap, 'Report URL 3', 'report url 3');
-  const url4Idx = col(colMap, 'Report URL 4', 'report url 4');
-  const emailsIdx = col(colMap, 'Prospect Emails', 'prospect emails');
-  const subjectIdx = col(colMap, 'Generated Subject', 'generated subject');
-  const contentIdx = col(colMap, 'Generated Content', 'generated content');
-  const statusIdx = col(colMap, 'Status', 'status');
-  if (contentIdx === undefined) return [];
-
-  const res = await withRetry(() => sheets.spreadsheets.values.get({
-    spreadsheetId: cfg.id, range: `${cfg.name}!A:Z`,
-  }), 'getNewsletterCampaignRowsReadyToSend');
-  const rows: string[][] = res.data.values ?? [];
-
-  const out: NewsletterCampaignRow[] = [];
-  for (let i = 1; i < rows.length && out.length < limit; i++) {
-    const r = rows[i];
-    const content = (r[contentIdx] ?? '').trim();
-    const status = statusIdx !== undefined ? (r[statusIdx] ?? '').trim() : '';
-    if (!content || status) continue;
-    out.push({
-      rowIndex: i + 1,
-      reportUrls: [r[url1Idx!], r[url2Idx!], r[url3Idx!], r[url4Idx!]].map(u => (u ?? '').trim()).filter(Boolean),
-      prospectEmailsRaw: emailsIdx !== undefined ? (r[emailsIdx] ?? '').trim() : '',
-      generatedSubject: subjectIdx !== undefined ? (r[subjectIdx] ?? '').trim() : '',
-      generatedContent: content,
-    });
-  }
-  return out;
+  const all = await readNewsletterCampaignRows();
+  return all
+    .filter(r => r.generatedContent && r.approved && (!r.status || r.status.toLowerCase() === 'partial'))
+    .slice(0, limit);
 }
 
 export async function saveNewsletterCampaignSendResult(
@@ -4595,7 +4662,137 @@ export async function saveNewsletterCampaignSendResult(
     { names: ['Error', 'error'], value: result.error ?? '' },
     { names: ['Batch', 'batch'], value: result.batch ?? '' },
     { names: ['Recipients Sent', 'recipients sent'], value: String(result.recipientsSent ?? 0) },
-    { names: ['Sent At', 'sent at'], value: result.status?.toLowerCase() === 'posted' ? now : '' },
+    { names: ['Sent Count', 'sent count'], value: String(result.recipientsSent ?? 0) },
+    { names: ['Sent At', 'sent at'], value: result.recipientsSent ? now : '' },
   ], cfg.name);
   await batchWrite(sheets, data, cfg.id);
+}
+
+// ── Sample Report Leads (recipient source) + per-send log ───────────────────
+
+const SAMPLE_REPORT_LEADS_TAB = 'Sample Report Leads';
+const NEWSLETTER_SENDS_TAB = 'Newsletter Sends';
+const NEWSLETTER_SENDS_HEADERS = ['Campaign Row', 'Email', 'Name', 'Industry', 'Status', 'Error', 'Sent At'];
+
+export interface SampleReportLead {
+  rowIndex: number; // 1-based sheet row
+  name: string;
+  email: string;
+  designation: string;
+  industry: string;
+  contacted: boolean; // "Contacted" column = yes
+}
+
+/** Reads every lead (Name, Email, Designation, Industry) from the "Sample Report Leads" tab. */
+export async function getSampleReportLeads(): Promise<SampleReportLead[]> {
+  const sheets = await getSheetsClient();
+  const cfg = getSheetConfig('newsletterCampaign');
+  const res = await withRetry(() => sheets.spreadsheets.values.get({
+    spreadsheetId: cfg.id, range: `'${SAMPLE_REPORT_LEADS_TAB}'!A2:Z`,
+  }), 'getSampleReportLeads');
+  const rows: string[][] = res.data.values ?? [];
+  const cc = await ensureLeadsContactedColumn();
+  return rows.map((r, i) => ({
+    rowIndex: i + 2,
+    name: String(r[0] ?? '').trim(),
+    email: String(r[1] ?? '').trim(),
+    designation: String(r[2] ?? '').trim(),
+    industry: String(r[3] ?? '').trim(),
+    contacted: /^(yes|y|true)$/i.test(String(r[cc] ?? '').trim()),
+  }));
+}
+
+let contactedCol: number | null = null;
+/** Index of the "Contacted" column in the leads tab. If no such header exists it is added in the first empty header cell (a column, never a new tab). */
+export async function ensureLeadsContactedColumn(): Promise<number> {
+  if (contactedCol !== null) return contactedCol;
+  const sheets = await getSheetsClient();
+  const cfg = getSheetConfig('newsletterCampaign');
+  const res = await withRetry(() => sheets.spreadsheets.values.get({
+    spreadsheetId: cfg.id, range: `'${SAMPLE_REPORT_LEADS_TAB}'!1:1`,
+  }), 'ensureLeadsContactedColumn:read');
+  const head: string[] = (res.data.values?.[0] ?? []).map((h: any) => String(h).trim());
+  let idx = head.findIndex(h => h.toLowerCase() === 'contacted');
+  if (idx < 0) {
+    idx = head.length;
+    await withRetry(() => sheets.spreadsheets.values.update({
+      spreadsheetId: cfg.id, range: `'${SAMPLE_REPORT_LEADS_TAB}'!${colLetter(idx)}1`, valueInputOption: 'RAW', requestBody: { values: [['Contacted']] },
+    }), 'ensureLeadsContactedColumn:write');
+    console.log(`   📐 Added "Contacted" column (${colLetter(idx)}) to "${SAMPLE_REPORT_LEADS_TAB}".`);
+  }
+  contactedCol = idx;
+  return idx;
+}
+
+/** Marks one lead row (1-based row number in "Sample Report Leads") as Contacted = yes. */
+export async function markLeadContacted(rowIndex: number): Promise<void> {
+  const sheets = await getSheetsClient();
+  const cfg = getSheetConfig('newsletterCampaign');
+  const letter = colLetter(await ensureLeadsContactedColumn());
+  await withRetry(() => sheets.spreadsheets.values.update({
+    spreadsheetId: cfg.id, range: `'${SAMPLE_REPORT_LEADS_TAB}'!${letter}${rowIndex}`, valueInputOption: 'RAW', requestBody: { values: [['yes']] },
+  }), 'markLeadContacted');
+}
+
+async function ensureNewsletterSendsTab(sheets: any): Promise<void> {
+  const cfg = getSheetConfig('newsletterCampaign');
+  const meta = await withRetry(() => sheets.spreadsheets.get({
+    spreadsheetId: cfg.id, fields: 'sheets(properties(title))',
+  }), 'ensureNewsletterSendsTab:meta');
+  if (meta.data.sheets?.some((s: any) => s.properties?.title === NEWSLETTER_SENDS_TAB)) return;
+  await withRetry(() => sheets.spreadsheets.batchUpdate({
+    spreadsheetId: cfg.id,
+    requestBody: { requests: [{ addSheet: { properties: { title: NEWSLETTER_SENDS_TAB } } }] },
+  }), 'ensureNewsletterSendsTab:add');
+  await withRetry(() => sheets.spreadsheets.values.update({
+    spreadsheetId: cfg.id, range: `'${NEWSLETTER_SENDS_TAB}'!A1`, valueInputOption: 'RAW',
+    requestBody: { values: [NEWSLETTER_SENDS_HEADERS] },
+  }), 'ensureNewsletterSendsTab:headers');
+}
+
+/** Emails already logged (sent OR failed) for this campaign row — never contacted twice. */
+export async function getNewsletterLoggedEmails(campaignRow: number): Promise<Set<string>> {
+  const sheets = await getSheetsClient();
+  const cfg = getSheetConfig('newsletterCampaign');
+  await ensureNewsletterSendsTab(sheets);
+  const res = await withRetry(() => sheets.spreadsheets.values.get({
+    spreadsheetId: cfg.id, range: `'${NEWSLETTER_SENDS_TAB}'!A2:B`,
+  }), 'getNewsletterLoggedEmails');
+  const out = new Set<string>();
+  for (const r of (res.data.values ?? []) as string[][]) {
+    if (String(r[0] ?? '').trim() === String(campaignRow)) out.add(String(r[1] ?? '').trim().toLowerCase());
+  }
+  return out;
+}
+
+/** Every email ever logged (sent OR failed) under ANY campaign row — used to pick leads that were never contacted at all. */
+export async function getAllNewsletterLoggedEmails(): Promise<Set<string>> {
+  const sheets = await getSheetsClient();
+  const cfg = getSheetConfig('newsletterCampaign');
+  await ensureNewsletterSendsTab(sheets);
+  const res = await withRetry(() => sheets.spreadsheets.values.get({
+    spreadsheetId: cfg.id, range: `'${NEWSLETTER_SENDS_TAB}'!B2:B`,
+  }), 'getAllNewsletterLoggedEmails');
+  const out = new Set<string>();
+  for (const r of (res.data.values ?? []) as string[][]) {
+    const e = String(r[0] ?? '').trim().toLowerCase();
+    if (e) out.add(e);
+  }
+  return out;
+}
+
+/** Appends one send result to the "Newsletter Sends" log tab (called right after each send, so a crash can't cause a double-send). */
+export async function appendNewsletterSendLog(
+  campaignRow: number,
+  lead: { email: string; name: string; industry: string },
+  result: { status: 'sent' | 'failed'; error?: string },
+): Promise<void> {
+  const sheets = await getSheetsClient();
+  const cfg = getSheetConfig('newsletterCampaign');
+  await ensureNewsletterSendsTab(sheets);
+  await withRetry(() => sheets.spreadsheets.values.append({
+    spreadsheetId: cfg.id, range: `'${NEWSLETTER_SENDS_TAB}'!A:G`,
+    valueInputOption: 'RAW', insertDataOption: 'INSERT_ROWS',
+    requestBody: { values: [[String(campaignRow), lead.email, lead.name, lead.industry, result.status, (result.error ?? '').slice(0, 300), new Date().toISOString()]] },
+  }), 'appendNewsletterSendLog');
 }

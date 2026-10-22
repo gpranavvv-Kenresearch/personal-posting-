@@ -19,6 +19,7 @@
 
 import { chromium, BrowserContext, Page } from 'playwright';
 import fs from 'fs';
+import path from 'path';
 import { sessionDirForAccount } from '../config/chatGptAccountTracker.js';
 import { killChromeForProfile } from '../utils/killChrome.js';
 import { pasteIntoChatGptComposer, attachPromptAsTextFile, dismissBlockingModals } from '../utils/chatgptComposer.js';
@@ -29,7 +30,13 @@ import { injectUTM, UTM_PARAMS } from '../utils/utm.js';
 // div.ProseMirror composer (no id) — see the comment on the canonical
 // definition in src/browser/chatgpt/login.ts for the full explanation.
 const COMPOSER_SELECTOR = '#prompt-textarea, div[contenteditable="true"].ProseMirror';
-const SEND_BUTTON_SELECTOR = 'button[data-testid="send-button"], button[aria-label="Send prompt"]';
+// Same list and order as the cover-image agent's SEND_SELECTORS (blogImageAgent.ts), which finds the button reliably.
+const SEND_SELECTORS = [
+  'button[data-testid="send-button"]',
+  'button[aria-label="Send prompt"]',
+  'button[aria-label*="Send"]',
+];
+const SEND_BUTTON_SELECTOR = SEND_SELECTORS.join(', ');
 const STOP_BUTTON_SELECTOR = 'button[data-testid="stop-button"], button[aria-label*="Stop streaming"], button[aria-label*="Stop"]';
 // ChatGPT's UI redesign (confirmed live 2026-09-26) dropped the
 // data-message-author-role attribute entirely — the assistant's rendered
@@ -2313,7 +2320,20 @@ information gain or editorial formatting merely to create variation.`;
 }
 
 /** V1 — now just the Ken Research Market Blog Master Prompt V1.3 (2026-09-18 replacement). */
+// The master prompt now lives in prompts/blog-generation/01-master-v1.3-live.txt (edit that file to change the
+// prompt; {{REPORT_TITLE}} / {{REPORT_URL}} are filled in). Switched 2026-10-20 at the user's request. If the file is
+// missing/empty the old built-in prompt below is used so blog generation never stops.
+const MASTER_PROMPT_FILE = path.resolve('prompts/blog-generation/01-master-v1.3-live.txt');
 export function buildMasterBlogPrompt(reportTitle: string, reportUrl: string): string {
+  try {
+    const tpl = fs.readFileSync(MASTER_PROMPT_FILE, 'utf-8');
+    if (tpl.trim().length > 1000) {
+      return tpl.replace(/\{\{REPORT_TITLE\}\}/g, reportTitle).replace(/\{\{REPORT_URL\}\}/g, reportUrl);
+    }
+    console.warn(`   ⚠️ ${MASTER_PROMPT_FILE} is empty/too short — using the built-in master prompt`);
+  } catch (e: any) {
+    console.warn(`   ⚠️ Could not read ${MASTER_PROMPT_FILE} (${e?.message}) — using the built-in master prompt`);
+  }
   return buildKenResearchMasterPromptV1_3(reportTitle, reportUrl);
 }
 
@@ -3407,6 +3427,22 @@ export interface BlogGenResult {
   imageData2: string;
 }
 
+// The prompt is delivered to ChatGPT as an attached file named
+// "chatgpt-prompt-<timestamp>-blog-prompt.txt" (see attachPromptAsTextFile).
+// ChatGPT then renders a "file citation" pill for that attachment inside its
+// reply — as VISIBLE text, truncated by the UI, e.g.
+// "chatgpt-prompt-1790724820272-bl…" — which landed glued onto the end of the
+// SEO Title (confirmed 2026-10-05). CITATION_CHIP_RE only knows web-domain
+// pills, so this one slipped through. Match the SHAPE (fixed prefix + long
+// timestamp + any filename remainder, with or without the UI's ellipsis).
+const FILE_PILL_RE = /\s*chatgpt-prompt-\d{6,}-[^\s<>"']*…?/gi;
+function stripFilePill(s: string): string {
+  return s.replace(FILE_PILL_RE, (m) => {
+    console.warn(`   ⚠️  Stripped a ChatGPT file-attachment pill from generated text: "${m.trim()}"`);
+    return '';
+  }).trim();
+}
+
 async function extractBlog(page: Page, fallbackTitle: string): Promise<BlogGenResult> {
   const data = await page.evaluate((sel) => {
     const msgs = document.querySelectorAll(sel);
@@ -3432,7 +3468,7 @@ async function extractBlog(page: Page, fallbackTitle: string): Promise<BlogGenRe
   // Metrics list, contaminating both the plain-text title and the
   // downstream chart data with garbage like "kenresearch.com +1".
   const CITATION_CHIP_RE = /\s*(?:[a-z0-9-]+\.)+[a-z]{2,}(?:\s*\+\d+)?\s*$/i;
-  const stripCitationChip = (s: string) => s.replace(CITATION_CHIP_RE, '').trim();
+  const stripCitationChip = (s: string) => stripFilePill(s).replace(CITATION_CHIP_RE, '').trim();
   const isCitationChipLine = (s: string) => /^(?:(?:[a-z0-9-]+\.)+[a-z]{2,}(?:\s*\+\d+)?|\+\d+)$/i.test(s.trim());
 
   // V1.3 prompt structured deliverable: SEO Title, Meta Description, ...,
@@ -3483,7 +3519,7 @@ async function extractBlog(page: Page, fallbackTitle: string): Promise<BlogGenRe
 
   const h1Match = html.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i);
   const firstPMatch = html.match(/<p[^>]*>([\s\S]*?)<\/p>/i);
-  const blogTitle = h1Match ? stripTags(h1Match[1]) : (seoTitle || fallbackTitle);
+  const blogTitle = h1Match ? stripFilePill(stripTags(h1Match[1])) : (seoTitle || fallbackTitle);
   const description = metaDescription || (firstPMatch ? stripTags(firstPMatch[1]).slice(0, 170) : '');
 
   return { title: blogTitle, description, html, seoTitle: seoTitle || blogTitle, imageData, imageData2 };
@@ -3532,21 +3568,25 @@ function sanitizeHtml(html: string): string {
     .replace(/(href|src)="{2,}(https?:\/\/[^"]+?)"{2,}/gi, '$1="$2"')
     // ChatGPT's internal tool/citation markup (web-search citations, and
     // whatever else it may emit) always has the same underlying shape:
-    // ":word-word[optional-bracket-part]{attrs}" — e.g. the old
-    // ":contentReference[oaicite:0]{index=0}" and a renamed variant
-    // confirmed live 2026-09-28 on a published LinkedIn Pulse post,
-    // ":chatgpt-content-reference{index=\"9\"}". Matching each exact name
-    // one at a time is whack-a-mole — ChatGPT already renamed this once,
-    // and the previous exact-match regex let the renamed version straight
-    // through into published content. Match the SHAPE instead of any
-    // specific name (real prose never contains a literal ":word{...}"
-    // token), so a future rename can't reopen this hole again. Logs each
-    // strip so a genuinely new artifact shape gets noticed, not silently
-    // swallowed forever.
-    .replace(/\s*:[\w-]+(?:\[[^\]]*\])?\{[^}]*\}/g, (match) => {
+    // "[:]word-word[optional-bracket-part]{...index...}" — e.g. the old
+    // ":contentReference[oaicite:0]{index=0}", a renamed variant confirmed
+    // live 2026-09-28, ":chatgpt-content-reference{index=\"9\"}", and a
+    // THIRD variant confirmed live 2026-09-29 that drops the leading colon
+    // entirely: "chatgpt-content-reference{index=\"9\"}" — the original
+    // regex required that colon and let this one straight through into
+    // published content. Matching each exact name is whack-a-mole — ChatGPT
+    // keeps changing the exact spelling — so this matches the SHAPE instead:
+    // an optional leading colon, a hyphenated identifier, an optional
+    // bracket part, and a brace group that contains "index" (real prose
+    // never contains a literal "word{index...}" token, colon or not).
+    // Logs each strip so a genuinely new artifact shape gets noticed, not
+    // silently swallowed forever.
+    .replace(/\s*:?[\w-]+(?:\[[^\]]*\])?\{[^}]*index[^}]*\}/gi, (match) => {
       console.warn(`   ⚠️  Stripped a ChatGPT tool-markup artifact from generated HTML: "${match.trim()}"`);
       return '';
     })
+    // File-attachment citation pill for the attached prompt file (see FILE_PILL_RE).
+    .replace(FILE_PILL_RE, '')
     .trim();
 }
 
@@ -3607,6 +3647,10 @@ export async function generateBlogViaChatGpt(params: {
    * entirely — for manually testing the master prompt itself.
    */
   promptVersion?: 'v1' | 'v2' | 'master';
+  /** Force one named Prompt B variant (see PROMPT_B_BUILDERS) — used by tools/compareBlogPrompts.ts only. */
+  promptVariant?: string;
+  /** Use this prompt .txt file instead of the built-in prompt ({{REPORT_TITLE}} / {{REPORT_URL}} are filled in). Test tools only. */
+  promptFile?: string;
 }): Promise<BlogGenResult> {
   const accountName = params.accountHandle || DEFAULT_BLOG_ACCOUNT;
   const sessionDir = sessionDirForAccount(accountName);
@@ -3651,38 +3695,48 @@ export async function generateBlogViaChatGpt(params: {
     } else if (params.promptVersion === 'v2') {
       prompt = buildMasterBlogPromptV2(params.title, params.url);
       promptLabel = 'v2 (keyword-focused)';
-    } else if (Math.random() < PROMPT_B_ROTATION_CHANCE) {
-      const variant = PROMPT_B_BUILDERS[Math.floor(Math.random() * PROMPT_B_BUILDERS.length)];
+    } else if (params.promptFile) {
+      prompt = fs.readFileSync(params.promptFile, 'utf-8')
+        .replace(/\{\{REPORT_TITLE\}\}/g, params.title)
+        .replace(/\{\{REPORT_URL\}\}/g, params.url);
+      promptLabel = `file: ${params.promptFile}`;
+    } else if (params.promptVariant) {
+      // Explicit request for one named Prompt B variant (compare-prompts tool
+      // only) — independent of the random rotation disabled below.
+      const variant = PROMPT_B_BUILDERS.find((v) => v.name === params.promptVariant);
+      if (!variant) throw new Error(`Unknown promptVariant "${params.promptVariant}" — expected one of: ${PROMPT_B_BUILDERS.map((v) => v.name).join(', ')}`);
       prompt = variant.build(params.title, params.url);
-      promptLabel = `Prompt B (${variant.name})`;
+      promptLabel = `Prompt B (${variant.name}, explicit)`;
+    // Prompt B rotation DISABLED 2026-10-20 at the user's request: the blog uses
+    // the master prompt only. To re-enable, uncomment this branch.
+    // } else if (Math.random() < PROMPT_B_ROTATION_CHANCE) {
+    //   const variant = PROMPT_B_BUILDERS[Math.floor(Math.random() * PROMPT_B_BUILDERS.length)];
+    //   prompt = variant.build(params.title, params.url);
+    //   promptLabel = `Prompt B (${variant.name})`;
     } else {
       prompt = buildMasterBlogPrompt(params.title, params.url);
     }
     console.log(`   [blog:${accountName}] Sending blog prompt (${promptLabel}) for: "${params.title}" (~12-15 min generation)...`);
-    // The master prompt is ~45-50k characters — long enough that a clipboard
-    // paste unreliably lands as either composer text or an auto-converted
-    // file attachment (confirmed live, see attachPromptAsTextFile's doc
-    // comment). Attach it as a real .txt file directly instead.
-    //
-    // Without an explicit instruction, ChatGPT treats a bare file attachment
-    // conversationally — it reads the file, summarizes what it calls for,
-    // and asks "If you want, I can execute the full prompt now" instead of
-    // just doing it (confirmed live 2026-09-28). This instruction forces
-    // immediate execution with zero commentary.
-    await attachPromptAsTextFile(page, prompt, {
-      filename: 'blog-prompt.txt',
-      instruction: 'Execute the attached prompt file exactly and immediately. Do not summarize it, do not describe what it calls for, and do not ask for confirmation — just produce the full deliverable it specifies, starting with "SEO Title", right now.',
-    });
+    // 2026-10-20, at the user's request: paste the prompt text straight into the composer. No file attach and no
+    // extra instruction line (the .txt attach sometimes never uploaded - ChatGPT then answered "the attached prompt
+    // file is not available" to our instruction line alone). pasteIntoChatGptComposer also accepts ChatGPT
+    // auto-converting a long paste into its own attachment. Old file-attach call: attachPromptAsTextFile (kept in
+    // utils/chatgptComposer.ts).
+    await pasteIntoChatGptComposer(page, prompt);
     await page.waitForTimeout(1000);
 
     // The blocking modal can re-render itself seconds after being removed —
     // check again right before the send click, not just once before typing.
     await dismissBlockingModals(page);
-    const sendBtn = page.locator(SEND_BUTTON_SELECTOR).first();
     async function clickSend(): Promise<boolean> {
-      if (!(await sendBtn.isVisible({ timeout: 3000 }).catch(() => false))) return false;
-      await sendBtn.click();
-      return true;
+      for (const sel of SEND_SELECTORS) {
+        const btn = page.locator(sel).last();
+        if (await btn.isVisible({ timeout: 3000 }).catch(() => false)) {
+          // A click that throws (button re-rendered, covered by an overlay) must not abort the run: report false and let the retry loop go again.
+          if (await btn.click({ timeout: 5000 }).then(() => true).catch(() => false)) return true;
+        }
+      }
+      return false;
     }
 
     // A click (or Enter fallback) can silently no-op — confirmed live
@@ -3693,26 +3747,57 @@ export async function generateBlogViaChatGpt(params: {
     // entire time. Verify the send actually registered — the Stop button or
     // a new assistant message appearing — before committing to that long
     // wait, and retry a few times if it didn't.
+    let sendDebugDumped = false;
     async function trySendAndConfirm(): Promise<boolean> {
-      if (!(await clickSend())) await page.keyboard.press('Enter').catch(() => {});
+      if (!(await clickSend())) {
+        // The send button was not found/visible. Say so (instead of silently pressing Enter),
+        // dump what the composer actually looks like once, and give the composer focus first —
+        // a bare keyboard Enter goes nowhere if a popup stole the focus.
+        console.log(`   [blog:${accountName}] ⚠️ Send button not visible (selector: ${SEND_BUTTON_SELECTOR}) — focusing the composer and pressing Enter`);
+        if (!sendDebugDumped) {
+          sendDebugDumped = true;
+          await page.evaluate(() => {
+            const ta = document.querySelector('#prompt-textarea, div[contenteditable="true"].ProseMirror') as HTMLElement | null;
+            const form = ta?.closest('form') ?? document.body;
+            const btns = Array.from(form.querySelectorAll('button')).map((b) => {
+              const e = b as HTMLButtonElement;
+              return `${e.getAttribute('data-testid') || '-'} | ${e.getAttribute('aria-label') || e.innerText.trim().slice(0, 25) || '-'} | disabled=${e.disabled}`;
+            });
+            return { composerChars: (ta?.innerText || '').length, buttons: btns };
+          }).then((d) => console.log(`   [blog:${accountName}] 🔎 composer text length ${d.composerChars}; buttons in composer form:\n      ${d.buttons.join('\n      ') || '(none)'}`)).catch(() => {});
+          try {
+            fs.mkdirSync('logs/chatgpt-send-debug', { recursive: true });
+            const shot = `logs/chatgpt-send-debug/${Date.now()}-send-not-found.png`;
+            await page.screenshot({ path: shot });
+            console.log(`   [blog:${accountName}] 📸 screenshot: ${shot}`);
+          } catch { /* best effort */ }
+        }
+        await page.locator(COMPOSER_SELECTOR).first().click({ timeout: 3000 }).catch(() => {});
+        await page.keyboard.press('Enter').catch(() => {});
+      }
       return await Promise.race([
-        page.locator(STOP_BUTTON_SELECTOR).first().waitFor({ state: 'visible', timeout: 8000 }).then(() => true).catch(() => false),
-        page.locator(ASSISTANT_MESSAGE_SELECTOR).first().waitFor({ state: 'visible', timeout: 8000 }).then(() => true).catch(() => false),
+        page.locator(STOP_BUTTON_SELECTOR).first().waitFor({ state: 'visible', timeout: 5000 }).then(() => true).catch(() => false),
+        page.locator(ASSISTANT_MESSAGE_SELECTOR).first().waitFor({ state: 'visible', timeout: 5000 }).then(() => true).catch(() => false),
+        // Extra "it went through" signals: ChatGPT moves /new -> /c/<id> the moment a
+        // message is accepted, and our own message bubble appears. Without these a
+        // send that worked but whose reply was slow to start (no Stop button within
+        // 5 s) was treated as failed, and the run threw while ChatGPT was writing.
+        page.waitForURL(/\/c\/[0-9a-f-]{8,}/i, { timeout: 5000 }).then(() => true).catch(() => false),
+        page.locator('[data-message-author-role="user"]').first().waitFor({ state: 'visible', timeout: 5000 }).then(() => true).catch(() => false),
       ]);
     }
 
     let sent = false;
-    const MAX_SEND_ATTEMPTS = 3;
+    const MAX_SEND_ATTEMPTS = 20; // keep clicking send every ~5 s until it registers (~100 s cap so a dead session cannot hang the run forever)
     for (let attempt = 1; attempt <= MAX_SEND_ATTEMPTS && !sent; attempt++) {
       await dismissBlockingModals(page);
       sent = await trySendAndConfirm();
       if (!sent && attempt < MAX_SEND_ATTEMPTS) {
-        console.log(`   [blog:${accountName}] ⚠️ Send did not register (attempt ${attempt}/${MAX_SEND_ATTEMPTS}) — retrying...`);
-        await page.waitForTimeout(2000);
+        console.log(`   [blog:${accountName}] ⚠️ Send did not register (attempt ${attempt}/${MAX_SEND_ATTEMPTS}) — clicking send again...`);
       }
     }
     if (!sent) {
-      throw new Error('SEND_NOT_CONFIRMED: Could not confirm the blog prompt was actually sent after 3 attempts (no Stop button or assistant message appeared).');
+      throw new Error(`SEND_NOT_CONFIRMED: Could not confirm the blog prompt was actually sent after ${MAX_SEND_ATTEMPTS} attempts (no Stop button or assistant message appeared).`);
     }
 
     await waitForBlogCompletion(page);

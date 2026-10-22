@@ -41,3 +41,5 @@ scripts/
 
 __pycache__/
 *.pyc
+.sessions-clone/
+reports/newsletter-plan/

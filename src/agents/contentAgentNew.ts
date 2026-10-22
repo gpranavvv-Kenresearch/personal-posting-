@@ -693,6 +693,101 @@ ${pastTweetsSection}`;
 }
 
 /**
+ * Generate an Instagram caption for a Ken Research report. Instagram captions
+ * have no clickable links, so (unlike generateTweet) the output must NOT
+ * contain any URL — just the post text followed by hashtags.
+ */
+export async function generateInstagramPost(params: {
+  url: string;
+  title: string;
+  marketValue?: string;
+}): Promise<string> {
+  const mv = (params.marketValue ?? '').trim();
+  const marketValueLine = mv && mv !== '0' && mv !== 'null'
+    ? mv
+    : '(not available — skip any market size number)';
+
+  const marketData = await fetchMarketData(params.title);
+  const marketDataSection = marketData
+    ? `REAL MARKET DATA (from web search — use specific numbers if present):\n${marketData}`
+    : 'No web data available — use general market language.';
+
+  const pastTweets = getPastTweets(params.url);
+  const pastTweetsSection = pastTweets.length > 0
+    ? `──────────────────────
+PREVIOUSLY POSTED CAPTIONS FOR THIS URL (${pastTweets.length} total, across platforms) — DO NOT reuse:
+- Same opening word or phrase
+- Same CTA phrase
+- Same power phrase
+- Same sentence structure or angle
+
+Past captions:
+${pastTweets.map((t, i) => `[${i + 1}] ${t}`).join('\n')}
+──────────────────────`
+    : '';
+
+  const prompt = `You are a market insights social media writer for Instagram.
+
+STEP 1 – Extract the market name from this URL (use it ONLY to learn the topic — never output the URL):
+${params.url}
+
+Rules:
+- Take only the last path segment
+- Replace hyphens with spaces
+- Keep ALL words including geo (country, region) – do NOT remove any words
+- Example: "bahrain-aerogel-market" → "Bahrain aerogel market"
+
+STEP 2 – Write the Instagram caption in this EXACT style:
+
+Example A: "Ken Research finds the aerogel market in Bahrain gearing up for a game-changing outlook with surging demand and innovation accelerating growth. #Aerogel #BahrainMarket #MarketResearch #IndustryInsights #KenResearch"
+
+Example B: "Global woodpulp market valued at $52B is set for a 4.2% CAGR through 2030, Ken Research finds, as sustainable packaging demand and Asia-Pacific capacity expansion reshape the competitive landscape. #WoodPulp #Sustainability #MarketTrends #MarketResearch #KenResearch"
+
+──────────────────────
+FORMAT RULES:
+- Post text first: 1 or 2 sentences, one flowing block, no em dashes; use "with", "as", "while", "and" for flow
+- MANDATORY: work a short "Ken Research" attribution phrase naturally into the sentence ("Ken Research finds", "Ken Research identifies", "Ken Research reports")
+- If real market data has CAGR, market size, or competitor names – weave ONE specific number naturally into the text
+- Then a single space and 5 hashtags on the same line
+- Hashtag 1 = core market keyword (no geo), Hashtag 2 = industry sector or geo, then #MarketResearch #MarketTrends #KenResearch (or similar relevant tags)
+- Hashtags are CamelCase with no spaces or punctuation
+
+POWER PHRASES – use and rotate: "game-changing outlook", "big shifts ahead", "industry momentum builds", "surging demand", "exciting changes on the horizon", "gearing up for", "innovation accelerating growth"
+
+──────────────────────
+MARKET VALUE (from sheet):
+${marketValueLine}
+
+${marketDataSection}
+
+Priority: weave in CAGR or market size from web data if available. If no numbers found, use general language.
+
+──────────────────────
+CHARACTER RULE:
+The post text (excluding hashtags) must be 230 characters or fewer.
+
+──────────────────────
+OUTPUT RULES:
+- First character must be a letter
+- NO URL, link, domain name or "link in bio" phrase anywhere in the output
+- No quotes around the output, no JSON, no labels, no explanation
+- No emojis, no bullet points
+- Output ONLY the post text followed by the hashtags, nothing else
+- Never use: "projected to reach", "anticipated to grow", "value expected to reach", "driving innovation", "growing demand for"
+- Every caption must feel unique – vary the opening structure each time
+
+${pastTweetsSection}`;
+
+  const raw = await callLLM(prompt, 400);
+  // Belt-and-braces: strip any URL the model emitted despite the rules.
+  const caption = raw.trim().replace(/https?:\/\/\S+/gi, '').replace(/\s{2,}/g, ' ').trim();
+
+  saveTweetToHistory(params.url, caption);
+
+  return caption;
+}
+
+/**
  * Generate a Mastodon toot for a Ken Research report. Unlike Tumblr's Link
  * post type, Mastodon has no separate link-card field — the URL must be
  * inside the toot text itself, same as X.

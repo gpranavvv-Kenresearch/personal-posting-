@@ -47,31 +47,68 @@ export async function postToLinkedinPulse(
       if (titleVisible) break;
     }
 
-    if (titleVisible) {
-      await titleField.click({ delay: 150 });
-      await page.keyboard.press('Control+A').catch(() => {});
-      await page.keyboard.press('Delete').catch(() => {});
-      await randomDelay(200, 400);
-      await page.keyboard.insertText(title);
-      await randomDelay(600, 1000);
-
-      // Verify the title actually landed — the click can succeed against a
-      // detached/stale element while typing goes nowhere.
-      const typedTitle = await titleField.inputValue().catch(() => '');
-      if (!typedTitle.trim()) {
-        console.warn(`   ⚠️  Title field was visible but appears empty after typing — the fill may not have taken.`);
-      }
-    } else {
-      const debugDir = 'logs/li-pulse-debug';
+    const debugDir = 'logs/li-pulse-debug';
+    const dumpTitleDebug = async (kind: string): Promise<string> => {
       try {
         const fs = await import('fs');
         fs.mkdirSync(debugDir, { recursive: true });
         const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-        await page.screenshot({ path: `${debugDir}/title-not-found-${stamp}.png` }).catch(() => {});
-        fs.writeFileSync(`${debugDir}/title-not-found-${stamp}.html`, await page.content().catch(() => ''), 'utf8');
-        console.warn(`   ⚠️  Title field ("#article-editor-headline__textarea") never became visible after 20s — title was NOT filled. Dumped ${debugDir}/title-not-found-${stamp}.*`);
-      } catch { /* ignore debug-dump failures */ }
+        await page.screenshot({ path: `${debugDir}/${kind}-${stamp}.png` }).catch(() => {});
+        fs.writeFileSync(`${debugDir}/${kind}-${stamp}.html`, await page.content().catch(() => ''), 'utf8');
+        return `${debugDir}/${kind}-${stamp}.*`;
+      } catch { return ''; }
+    };
+
+    if (!titleVisible) {
+      // Never carry on and publish an untitled article — fail so the row stays retryable.
+      const dumped = await dumpTitleDebug('title-not-found');
+      throw new Error(`Title field ("#article-editor-headline__textarea") never became visible after 20s. Dumped ${dumped}`);
     }
+
+    // Read what the title field actually contains (works for <textarea>/<input> .value and
+    // for contenteditable innerText — inputValue() only handled the first).
+    const norm = (s: string) => s.replace(/\s+/g, ' ').trim().toLowerCase();
+    const want = norm(title);
+    const readTitle = async (): Promise<string> =>
+      titleField.evaluate((el: any) => String(el.value ?? el.innerText ?? el.textContent ?? '')).catch(() => '');
+    const titleLanded = async (): Promise<boolean> => {
+      const got = norm(await readTitle());
+      // exact match, or LinkedIn clipped a very long title at its max length
+      return got === want || (got.length >= 140 && want.startsWith(got));
+    };
+
+    // Three different ways to put the title in; each is verified by reading the field back.
+    const clear = async () => {
+      await titleField.click({ delay: 150 });
+      await page.keyboard.press('Control+A').catch(() => {});
+      await page.keyboard.press('Delete').catch(() => {});
+      await randomDelay(200, 400);
+    };
+    const strategies: { name: string; run: () => Promise<void> }[] = [
+      { name: 'click + insertText', run: async () => { await clear(); await page.keyboard.insertText(title); } },
+      { name: 'locator.fill', run: async () => { await titleField.fill(title); } },
+      { name: 'click + typed keystrokes', run: async () => { await clear(); await page.keyboard.type(title, { delay: 25 }); } },
+    ];
+
+    let titleOk = false;
+    for (let i = 0; i < strategies.length && !titleOk; i++) {
+      try {
+        await titleField.scrollIntoViewIfNeeded().catch(() => {});
+        await strategies[i].run();
+        await randomDelay(500, 900);
+        titleOk = await titleLanded();
+        if (!titleOk) {
+          console.warn(`   ⚠️  Title attempt ${i + 1}/${strategies.length} (${strategies[i].name}) did not land — field now reads: "${(await readTitle()).slice(0, 80)}"`);
+        }
+      } catch (err: any) {
+        console.warn(`   ⚠️  Title attempt ${i + 1}/${strategies.length} (${strategies[i].name}) errored: ${String(err.message).split('\n')[0]}`);
+      }
+    }
+    if (!titleOk) {
+      const dumped = await dumpTitleDebug('title-not-written');
+      throw new Error(`Title did not land after ${strategies.length} attempts. Field reads: "${(await readTitle()).slice(0, 80)}". Dumped ${dumped}`);
+    }
+    console.log('   ✅ Title written and verified.');
 
     // Paste Body — render HTML in temp page → copy → paste into editor
     console.log('   Pasting article body...');

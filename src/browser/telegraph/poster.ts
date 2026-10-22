@@ -39,7 +39,11 @@ export async function postToTelegraph(
 ): Promise<{ url: string }> {
   const browser = await chromium.launch({ headless: process.env.HEADLESS !== 'false' });
   try {
-    const page = await browser.newPage();
+    // Clipboard permissions: the body is pasted from a real OS-level copy of the
+    // rendered HTML (a synthetic paste event does NOT register in Telegraph's editor —
+    // probed 2026-10-05; a real copy keeps h3/p/ul/li and <a> links).
+    const context = await browser.newContext({ permissions: ['clipboard-read', 'clipboard-write'] });
+    const page = await context.newPage();
     await page.goto('https://telegra.ph', { waitUntil: 'domcontentloaded', timeout: 30000 });
     await sleep(1000);
 
@@ -52,16 +56,45 @@ export async function postToTelegraph(
     await page.keyboard.type(authorName, { delay: 15 });
     await page.keyboard.press('Enter');
 
-    console.log('   Filling story body...');
+    console.log('   Pasting story body...');
     const paragraphs = htmlToTelegraphParagraphs(bodyHtml);
     if (paragraphs.length === 0) {
       throw new Error('Telegraph: body content empty after HTML-to-text conversion.');
     }
-    for (let i = 0; i < paragraphs.length; i++) {
-      // Trailing space after each paragraph gives any URL at the end a
-      // chance to trigger Telegraph's autolink matcher before the newline.
-      await page.keyboard.type(paragraphs[i] + ' ', { delay: 12 });
-      if (i < paragraphs.length - 1) await page.keyboard.press('Enter');
+    // Story text = everything in the editor except the title (h1) and author (address).
+    const storyChars = () => page.evaluate(() => {
+      const ed = document.querySelector('.ql-editor');
+      if (!ed) return 0;
+      return Array.from(ed.children)
+        .filter(e => !/^(H1|ADDRESS)$/.test(e.tagName))
+        .reduce((n, e) => n + ((e as HTMLElement).innerText || '').replace(/\s+/g, '').length, 0);
+    });
+
+    // Render the HTML in a temp page, copy it for real, paste into the story body
+    // (cursor is already there after the author Enter).
+    const tempPage = await context.newPage();
+    try {
+      await tempPage.setContent(bodyHtml, { waitUntil: 'domcontentloaded', timeout: 20000 });
+      await tempPage.waitForTimeout(500);
+      await tempPage.keyboard.press('Control+A');
+      await tempPage.keyboard.press('Control+C');
+      await tempPage.waitForTimeout(300);
+    } finally {
+      await tempPage.close();
+    }
+    await page.bringToFront();
+    await page.keyboard.press('Control+V');
+    await sleep(1500);
+
+    if ((await storyChars()) === 0) {
+      // Paste didn't land — fall back to the old (slow) typing so the post still goes out.
+      console.warn('   ⚠️ Paste left the story empty — falling back to typing...');
+      for (let i = 0; i < paragraphs.length; i++) {
+        // Trailing space after each paragraph gives any URL at the end a
+        // chance to trigger Telegraph's autolink matcher before the newline.
+        await page.keyboard.type(paragraphs[i] + ' ', { delay: 12 });
+        if (i < paragraphs.length - 1) await page.keyboard.press('Enter');
+      }
     }
     await sleep(500);
 

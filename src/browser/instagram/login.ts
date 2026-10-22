@@ -53,14 +53,14 @@ export async function loginToInstagram(account: InstagramAccount): Promise<Page>
     throw new Error(`Chrome not found at ${chromePath}. Set CHROME_PATH env var.`);
   }
 
-  // Every other platform in this project runs visibly (headless: false,
-  // no env toggle) — Instagram was the one exception, defaulting to
-  // headless unless HEADLESS=false was set. Confirmed live 2026-09-23: a
-  // batch run died silently mid-flow with no error logged, consistent
-  // with a headless-Chrome crash rather than a caught failure. Match the
-  // rest of the project instead of guessing why headless was flakier here.
+  // Posting runs headless (changed 2026-10-04 on request). Instagram was
+  // switched to visible on 2026-09-23 after a batch run died silently
+  // mid-flow, consistent with a headless-Chrome crash — if a run dies with no
+  // error again, set HEADLESS=false to compare. The manual login tools
+  // (src/tools/loginInstagram*.ts) are separate and always open a visible window.
+  const headless = process.env.HEADLESS !== 'false';
   browserContext = await chromium.launchPersistentContext(sessionDir, {
-    headless: false,
+    headless,
     executablePath: chromePath,
     slowMo: 50,
     ignoreDefaultArgs: ['--enable-automation'],

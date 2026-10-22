@@ -69,3 +69,20 @@ export async function sendNewsletterEmail(
     error: lastError,
   };
 }
+
+/**
+ * Sends ONE personalised message to ONE recipient (To: the recipient, no BCC) — used by
+ * the lead-matched campaign pipeline, where every email has its own merged name.
+ * Throws on any Graph error so the caller can log that recipient as failed.
+ */
+export async function sendPersonalEmail(email: NewsletterEmail, to: { email: string; name?: string }): Promise<void> {
+  const { senderMailbox } = getOutlookConfig();
+  await graphRequest('POST', `/users/${encodeURIComponent(senderMailbox)}/sendMail`, {
+    message: {
+      subject: email.subject,
+      body: { contentType: 'HTML', content: email.html },
+      toRecipients: [{ emailAddress: { address: to.email, name: to.name } }],
+    },
+    saveToSentItems: true,
+  });
+}

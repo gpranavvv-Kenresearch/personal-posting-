@@ -293,10 +293,11 @@ export async function generateSocialPostImageLocalOnly(params: {
   reportUrl?: string;
   accountHandle?: string;
   outputDir?: string;
+  customPrompt?: string; // replaces the branded stat-card prompt (used by the Reddit POV image)
 }): Promise<string> {
   const accountName = params.accountHandle || DEFAULT_ACCOUNT;
   const outputDir = params.outputDir || DEFAULT_OUTPUT_DIR;
-  const prompt = buildSocialPostImagePrompt(params.title, params.reportUrl || '');
+  const prompt = params.customPrompt || buildSocialPostImagePrompt(params.title, params.reportUrl || '');
 
   fs.mkdirSync(outputDir, { recursive: true });
 

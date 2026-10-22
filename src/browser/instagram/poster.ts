@@ -2,8 +2,19 @@ import { Page } from 'playwright';
 
 // ── Selectors (from original script) ─────────────────────────────────────────
 
-const ACTION_BUTTON_SELECTOR =
-  'div.x1i10hfl.xjqpnuy.xc5r6h4.xqeqjp1.x1phubyo.xdl72j9.x2lah0s.x3ct3a4.xdj266r.x14z9mp.xat24cr.x1lziwak.x2lwn1j.xeuugli.x1hl2dhg.xggy1nq.x1ja2u2z.x1t137rt.x1q0g3np.x1a2a7pz.x6s0dn4.xjyslct.x1ejq31n.x18oe1m7.x1sy0etr.xstzfhl.x9f619.x1ypdohk.x1f6kntn.xl56j7k.x17ydfre.x2b8uid.xlyipyv.x87ps6o.x14atkfc.x5c86q.x18br7mf.x1i0vuye.xl0gqc1.xr5sc7.xlal1re.x14jxsvd.xt0b8zv.xjbqb8w.xr9e8f9.x1e4oeot.x1ui04y5.x6en5u8.x972fbf.x10w94by.x1qhh985.x14e42zd.xt0psk2.xt7dq6l.xexx8yu.xyri2b.x18d9i69.x1c1uobl.x1n2onr6.x1n5bzlp';
+// Confirmed live 2026-10-02: the hashed utility-class selector this used to
+// share between "Next" and "Share" buttons (ACTION_BUTTON_SELECTOR) no longer
+// matches the Share button at all — Instagram recompiled its CSS and Share's
+// classes diverged from Next's (Next happened to still match, Share didn't).
+// Role-based lookup (already proven reliable for the Step 2 "Post" popup
+// button below) isn't tied to any specific class list, so it survives these
+// recompiles instead of silently breaking Step 5/7 again next time.
+function nextButton(page: Page) {
+  return page.getByRole('button', { name: 'Next', exact: true }).first();
+}
+function shareButton(page: Page) {
+  return page.getByRole('button', { name: 'Share', exact: true }).first();
+}
 
 // Confirmed live 2026-09-23 via real DOM: the actual aria-label is
 // "Add a caption...", not "Write a caption..." — the mismatch was why the
@@ -15,8 +26,13 @@ const CAPTION_SELECTOR =
 const CROP_BUTTON_SELECTOR =
   'svg[aria-label="Select crop"]';
 
-const POPUP_SECOND_BUTTON_SELECTOR =
-  'div.xdj266r.x14z9mp.xat24cr.xexx8yu.x18d9i69.x9f619.xjbqb8w.x78zum5.x15mokao.x1ga7v0g.x16uus16.xbiv7yw.x1diwwjn.x11lfxj5.x135b78x.x1n2onr6.x1plvlek.xryxfnj.x1iyjqo2.x2lwn1j.xeuugli.x1q0g3np.xqjyukv.x6s0dn4.x1oa3qoh.x1nhvcw1';
+// The crop popup's aspect-ratio options (Original, 1:1, 4:5, 16:9) are hashed
+// utility-class divs with role="button" — same fragile pattern that broke
+// the Share button. Target by the visible "Original" label text instead so
+// a class recompile can't silently break this step again.
+function originalCropOption(page: Page) {
+  return page.getByText('Original', { exact: true }).first();
+}
 
 const CLOSE_BUTTON_SELECTOR = 'svg[aria-label="Close"]';
 
@@ -29,13 +45,47 @@ const AFTER_THIRD_CLICK    = 5000;
 const NEXT_TIMEOUT         = 15000;
 const SHARE_TIMEOUT        = 20000;
 const CLOSE_TIMEOUT        = 10000;
-const WAIT_BEFORE_CLOSE    = 7000;
+const WAIT_BEFORE_CLOSE    = 8000;
+const URL_EXTRACT_WAIT     = 5000;
+const URL_EXTRACT_RETRIES  = 4;
 
 // ── Post result ───────────────────────────────────────────────────────────────
 
 export interface InstagramPostResult {
   success: boolean;
   error?: string;
+  postUrl?: string;
+}
+
+// Instagram's share-confirmation dialog never exposes the new post's URL
+// directly, so after Share we go to the profile and read the newest post
+// tile's href (first grid item = most recent post). Retries because the
+// grid can take a few seconds to show the just-published post.
+async function extractLatestPostUrl(page: Page): Promise<string> {
+  for (let attempt = 1; attempt <= URL_EXTRACT_RETRIES; attempt++) {
+    await page.waitForTimeout(URL_EXTRACT_WAIT);
+    try {
+      const profileLink = page
+        .locator('img[alt$="\'s profile picture"]')
+        .first()
+        .locator('xpath=ancestor::a[1]');
+      const profileHref = await profileLink.getAttribute('href', { timeout: 3000 });
+      if (profileHref) {
+        await page.goto(`https://www.instagram.com${profileHref}`, { waitUntil: 'domcontentloaded' });
+      }
+
+      const firstPost = page.locator('a[href*="/p/"]').first();
+      await firstPost.waitFor({ state: 'visible', timeout: 5000 });
+      const postHref = await firstPost.getAttribute('href');
+      if (postHref) {
+        return `https://www.instagram.com${postHref}`;
+      }
+    } catch {
+      // fall through to retry
+    }
+    console.log(`   Post URL not found yet (attempt ${attempt}/${URL_EXTRACT_RETRIES})`);
+  }
+  return '';
 }
 
 // ── Post to Instagram ─────────────────────────────────────────────────────────
@@ -57,15 +107,19 @@ export async function postToInstagram(
 
     await page.waitForTimeout(BETWEEN_CLICKS);
 
-    // Step 2: Click popup action button (Post option)
-    const popupBtn = page.locator(
-      'div.xdj266r.x14z9mp.xat24cr.x1lziwak.x9f619.xjbqb8w.x78zum5.x15mokao.x1ga7v0g.x16uus16.xbiv7yw.xv54qhq.xf7dkkf.xwib8y2.x1y1aw1k.x1uhb9sk.x1plvlek.xryxfnj.x1c4vz4f.x2lah0s.xdt5ytf.xqjyukv.x1qjc9v5.x1oa3qoh.x1nhvcw1.xn3w4p2'
-    ).first();
-    await popupBtn.waitFor({ state: 'visible', timeout: 10000 });
-    await popupBtn.click();
-    console.log('   Clicked popup action button');
-
-    await page.waitForTimeout(AFTER_SECOND_CLICK);
+    // Step 2: Click "Post" option in the + icon popup — confirmed live
+    // 2026-10 that Instagram now sometimes opens the upload dialog directly
+    // from the + icon, skipping this menu entirely, which made the required
+    // wait here time out and fail the whole post. Treat it as optional.
+    try {
+      const popupBtn = page.getByText('Post', { exact: true }).first();
+      await popupBtn.waitFor({ state: 'visible', timeout: 4000 });
+      await popupBtn.click();
+      console.log('   Clicked popup action button');
+      await page.waitForTimeout(AFTER_SECOND_CLICK);
+    } catch {
+      console.log('   "Post" popup skipped (upload dialog opened directly)');
+    }
 
     // Step 3: Click "Select from computer" — set up file chooser first
     const fileChooserPromise = page.waitForEvent('filechooser');
@@ -89,10 +143,10 @@ export async function postToInstagram(
 
       await page.waitForTimeout(BETWEEN_CLICKS);
 
-      const cropPopupBtn = page.locator(POPUP_SECOND_BUTTON_SELECTOR).first();
+      const cropPopupBtn = originalCropOption(page);
       await cropPopupBtn.waitFor({ state: 'visible', timeout: NEXT_TIMEOUT });
       await cropPopupBtn.click();
-      console.log('   Clicked crop popup option');
+      console.log('   Clicked "Original" crop option');
 
       await page.waitForTimeout(BETWEEN_CLICKS);
     } catch {
@@ -101,7 +155,7 @@ export async function postToInstagram(
 
     // Step 5: Next → Next
     for (let i = 1; i <= 2; i++) {
-      const nextBtn = page.locator(`${ACTION_BUTTON_SELECTOR}:has-text("Next")`).first();
+      const nextBtn = nextButton(page);
       await nextBtn.waitFor({ state: 'visible', timeout: NEXT_TIMEOUT });
       await nextBtn.click();
       console.log(`   Clicked Next (${i}/2)`);
@@ -124,14 +178,16 @@ export async function postToInstagram(
     }
 
     // Step 7: Share
-    const shareBtn = page.locator(`${ACTION_BUTTON_SELECTOR}:has-text("Share")`).first();
+    const shareBtn = shareButton(page);
     await shareBtn.waitFor({ state: 'visible', timeout: SHARE_TIMEOUT });
     await shareBtn.click();
     console.log('   Clicked Share');
-    await page.waitForTimeout(2000);
+
+    // Give the upload/processing a real window to finish before touching
+    // Close — clicking too soon risks closing mid-share.
+    await page.waitForTimeout(WAIT_BEFORE_CLOSE);
 
     // Step 8: Close dialog
-    await page.waitForTimeout(WAIT_BEFORE_CLOSE);
     try {
       const closeBtn = page.locator(CLOSE_BUTTON_SELECTOR).first();
       await closeBtn.waitFor({ state: 'visible', timeout: CLOSE_TIMEOUT });
@@ -142,7 +198,15 @@ export async function postToInstagram(
       console.log('   Close step skipped (not visible)');
     }
 
-    return { success: true };
+    // Step 9: Extract the published post's URL (waits 5s, retries up to 4x)
+    const postUrl = await extractLatestPostUrl(page);
+    if (postUrl) {
+      console.log(`   Post URL: ${postUrl}`);
+    } else {
+      console.log('   ⚠️ Could not extract post URL after retries');
+    }
+
+    return { success: true, postUrl };
 
   } catch (err: any) {
     console.error(`   ❌ Instagram post failed: ${err.message}`);

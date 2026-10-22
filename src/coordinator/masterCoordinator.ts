@@ -66,7 +66,7 @@ import { applyFix } from '../autoFix.js';
 import { postToHackMDApi } from '../browser/hackmd/apiPoster.js';
 import { getHackMDAccounts } from '../browser/hackmd/login.js';
 import { runSeoAnalysis } from '../agents/seoAgentNew.js';
-import { generateTweet, generateXThread, generateFbPost, generateTumblrPost, generateLiPost, generateMediumPost, generateVcruPost, generateGoogleSitePost, generateDevtoPost, generateLinkedinPulsePost, generateCalisthenicsPost, generateSubstackPost, generateHackmdPost, generateLinkmatePost, generateMastodonPost, generateTelegraphPost, generateBookmarkNote, MAX_POST_LENGTH, hasUnfilledPlaceholder } from '../agents/contentAgentNew.js';
+import { generateTweet, generateInstagramPost, generateXThread, generateFbPost, generateTumblrPost, generateLiPost, generateMediumPost, generateVcruPost, generateGoogleSitePost, generateDevtoPost, generateLinkedinPulsePost, generateCalisthenicsPost, generateSubstackPost, generateHackmdPost, generateLinkmatePost, generateMastodonPost, generateTelegraphPost, generateBookmarkNote, MAX_POST_LENGTH, hasUnfilledPlaceholder } from '../agents/contentAgentNew.js';
 import { postToTelegraph } from '../browser/telegraph/poster.js';
 import { loginToInstagram, closeInstagramBrowser, getInstagramAccountByNickname } from '../browser/instagram/login.js';
 import { postToInstagram } from '../browser/instagram/poster.js';
@@ -98,6 +98,9 @@ import {
   getRowsForContinuousCodaPosting,
   getRowsForContinuousPdfhostPosting,
   getRowsForContinuousFourSharedPosting,
+  getRowsForContinuousArchiveOrgPosting,
+  getRowsForContinuousFigsharePosting,
+  getRowsForContinuousMediaFirePosting,
   getRowsForContinuousScribdPosting,
   getRowsForContinuousTistoryPosting,
   getRowsForContinuousMastodonPosting,
@@ -142,6 +145,12 @@ import { loginToPdfHost, closePdfHostBrowser } from '../browser/pdfhost/login.js
 import { postToPdfHost } from '../browser/pdfhost/poster.js';
 import { loginToFourShared, closeFourSharedBrowser } from '../browser/fourshared/login.js';
 import { postToFourShared } from '../browser/fourshared/poster.js';
+import { loginToMediaFire, closeMediaFireBrowser } from '../browser/mediafire/login.js';
+import { postToMediaFire } from '../browser/mediafire/poster.js';
+import { loginToArchiveOrg, closeArchiveOrgBrowser } from '../browser/archiveorg/login.js';
+import { postToArchiveOrg } from '../browser/archiveorg/poster.js';
+import { loginToFigshare, closeFigshareBrowser } from '../browser/figshare/login.js';
+import { postToFigshare } from '../browser/figshare/poster.js';
 import { loginToScribd, closeScribdBrowser } from '../browser/scribd/login.js';
 import { postToScribd } from '../browser/scribd/poster.js';
 import { loginToTistory, closeTistoryBrowser, getTistoryAccountByNickname } from '../browser/tistory/login.js';
@@ -214,9 +223,13 @@ interface BatchCounters {
   raindrop: number;
   scribd: number;
   fourshared: number;
+  mediafire: number;
+  archiveorg: number;
+  figshare: number;
   telegraph: number;
   mataroa: number;
   tistory: number;
+  instagram: number;
   // legacy field kept for backwards compat
   date?: string;
 }
@@ -227,12 +240,13 @@ const ZERO_COUNTERS: BatchCounters = {
   naver: 0, velog: 0, coda: 0,
   wordpress: 0, blogger: 0, ameba: 0, paragraph: 0,
   pearltrees: 0, pdfhost: 0, instapaper: 0, raindrop: 0,
-  scribd: 0, fourshared: 0, telegraph: 0, mataroa: 0, tistory: 0,
+  scribd: 0, fourshared: 0, mediafire: 0, archiveorg: 0, figshare: 0, telegraph: 0, mataroa: 0, tistory: 0, instagram: 0,
 };
 
 // Display order + labels for the daily posting summary (mirrors the reporting sheet layout).
 const PLATFORM_LABELS: [keyof Omit<BatchCounters, 'date'>, string][] = [
   ['x', 'X'],
+  ['instagram', 'Instagram'],
   ['fb', 'Facebook'],
   ['tumblr', 'Tumblr'],
   ['li', 'LinkedIn'],
@@ -261,6 +275,9 @@ const PLATFORM_LABELS: [keyof Omit<BatchCounters, 'date'>, string][] = [
   ['raindrop', 'Raindrop'],
   ['scribd', 'Scribd'],
   ['fourshared', '4shared'],
+  ['mediafire', 'MediaFire'],
+  ['archiveorg', 'Archive.org'],
+  ['figshare', 'Figshare'],
   ['telegraph', 'Telegraph'],
   ['mataroa', 'Mataroa'],
   ['tistory', 'Tistory'],
@@ -303,7 +320,7 @@ function recordPost(platform: keyof Omit<BatchCounters, 'date'>): void {
 // Platforms with no cron entry in scheduler-new.ts — not actually in use,
 // excluded from the summary even though their counter key still exists.
 const NOT_IN_CRON = new Set<keyof Omit<BatchCounters, 'date'>>([
-  'naver', 'paragraph', 'scribd', 'ameba', 'substack', 'patreon', 'note',
+  'naver', 'paragraph', 'scribd', 'ameba', 'substack', 'patreon',
 ]);
 
 /** Build the "Daily Post Count" table — same shape as the manual screenshot report.
@@ -581,7 +598,7 @@ export async function runXBatch(batchNum: number = 1, rowsOverride?: SheetRow[])
 // "instagram" tab — Instagram always needs an image, so rows without one are
 // skipped (unlike X, which can post text-only).
 
-async function postToIgAccount(accountName: string, imagePath: string, caption: string): Promise<{ success: boolean; error?: string }> {
+async function postToIgAccount(accountName: string, imagePath: string, caption: string): Promise<{ success: boolean; error?: string; postUrl?: string }> {
   const account = getInstagramAccountByNickname(accountName);
   if (!account) return { success: false, error: `Instagram account not found: ${accountName}` };
   try {
@@ -595,7 +612,8 @@ async function postToIgAccount(accountName: string, imagePath: string, caption: 
 }
 
 export async function runInstagramBatch(batchNum: number = 1, rowsOverride?: SheetRow[]): Promise<void> {
-  const allRows = rowsOverride ?? await getRowsNeedingPlatformColumn('Instagram', 15);
+  // requireImage: pick image rows while selecting (before: first 15 unposted rows, then keep the few with an image)
+  const allRows = rowsOverride ?? await getRowsNeedingPlatformColumn('Instagram', 15, { requireImage: true });
   const rows = allRows.filter(r => (r.imagesUrl || '').trim());
 
   if (rows.length === 0) {
@@ -610,17 +628,30 @@ export async function runInstagramBatch(batchNum: number = 1, rowsOverride?: She
 
   for (const row of rows) {
     const imagePath = (row.imagesUrl || '').trim();
-    const caption = (row.instagramPost || row.blogCaption || row.title || '').trim();
+    // Sheet content is only reused if it is already a clean post (no URL);
+    // otherwise generate via the API like X — post text + hashtags, no URL.
+    let caption = (row.instagramPost || '').trim();
     try {
       console.log(`  Processing: ${row.title.slice(0, 60)}`);
+      if (!caption || /https?:\/\//i.test(caption)) {
+        console.log(`    ℹ️  No clean sheet caption — generating Instagram post`);
+        try {
+          caption = await generateInstagramPost({ url: row.targetUrl, title: row.title, marketValue: row.marketValue });
+        } catch (genErr: any) {
+          console.log(`    ⏭ Skipping — generation failed: ${genErr.message}`);
+          continue;
+        }
+        if (!caption?.trim()) { console.log(`    ⏭ Skipping — generated content empty`); continue; }
+      }
       const result = await postToIgAccount(row.name, imagePath, caption);
 
       if (result.success) {
         await savePlatformColumnResult(row.rowIndex, 'Instagram', {
-          url: '', status: 'Posted', batch: batchLabel, post: caption,
+          url: result.postUrl || '', status: 'Posted', batch: batchLabel, post: caption,
         });
         posted++;
-        console.log(`    ✅ Posted`);
+        recordPost('instagram');
+        console.log(result.postUrl ? `    ✅ Posted: ${result.postUrl}` : `    ✅ Posted (url not captured)`);
       } else {
         await savePlatformColumnResult(row.rowIndex, 'Instagram', {
           url: '', status: 'Failed', error: result.error || 'Unknown error', batch: batchLabel, post: caption,
@@ -1309,9 +1340,177 @@ export async function runFourSharedBatch(batchNum: number = 1, rowsOverride?: Sh
   console.log(`\n[4SHARED BATCH] ${batchLabel} complete: ${posted}/${rows.length} posted, ${failed} failed`);
 }
 
+// ── MediaFire Batch ───────────────────────────────────────────────────────────
+// Shares New Logic slot 3 ("Blog Platform 3"/"Blog URL 3") with HackMD,
+// WordPress, Dev.to, 4shared and Telegraph.
+
+export async function runMediaFireBatch(batchNum: number = 1, rowsOverride?: SheetRow[]): Promise<void> {
+  const rows = rowsOverride ?? await getRowsForContinuousMediaFirePosting(15); // slot 3, shared with HackMD/WordPress/Dev.to/4shared/Telegraph
+  if (rows.length === 0) { console.log('[MEDIAFIRE BATCH] No rows available'); return; }
+
+  const batchLabel = `Batch ${batchNum}`;
+  console.log(`
+[MEDIAFIRE BATCH] Starting ${batchLabel}... Found ${rows.length} rows`);
+
+  let posted = 0, failed = 0;
+  for (const row of rows) {
+    const pdfTitle = row.title || row.descriptionTitle || '';
+    const content = row.blogContent || '';
+    if (!content) { console.log(`  ⏭ Skipping row ${row.rowIndex} — no blog content`); continue; }
+
+    try {
+      let pdfPath = row.pdfPath?.trim();
+      if (!pdfPath) {
+        pdfPath = await htmlToPdf(content, makeSlug(pdfTitle), row.rowIndex);
+        await savePdfPath(row, pdfPath, undefined, 'newLogic').catch(() => {});
+      }
+      const page = await loginToMediaFire({ nickname: row.name });
+      const r = await postToMediaFire(page, pdfPath);
+      await saveSlotResult(row.rowIndex, 3, 'MediaFire', { url: r.postUrl, status: 'Posted', batch: batchLabel });
+      console.log(`  ✅ Posted → ${r.postUrl}`);
+      recordPost('mediafire');
+      posted++;
+    } catch (err: any) {
+      const kbEntry = recordError({ rawError: err.message, platform: 'mediafire', stage: 'post', rowIndex: row.rowIndex, rowTitle: row.title, batchRun: batchNum });
+      await applyFix(kbEntry, { platform: 'mediafire', accountName: row.name, rowIndex: row.rowIndex });
+      await saveSlotResult(row.rowIndex, 3, 'MediaFire', { url: '', status: 'Failed', batch: batchLabel, error: err.message });
+      console.error(`  ❌ Row ${row.rowIndex} [${kbEntry.classification}]: ${err.message}`);
+      failed++;
+    } finally {
+      await closeMediaFireBrowser();
+    }
+    await new Promise(r => setTimeout(r, 1000));
+  }
+  console.log(`
+[MEDIAFIRE BATCH] ${batchLabel} complete: ${posted}/${rows.length} posted, ${failed} failed`);
+}
+
+// ── archive.org Batch ─────────────────────────────────────────────────────────
+// Shares New Logic slot 3 ("Blog Platform 3"/"Blog URL 3") with HackMD,
+// WordPress, Dev.to, 4shared, Telegraph and MediaFire. Uploads the row's PDF as an
+// archive.org item; the description is the blog's opening text plus a link to
+// the report (UTM-tagged like the PDF itself), keywords are the report title.
+
+function htmlToPlainText(html: string): string {
+  return html
+    .replace(/<(script|style)[\s\S]*?<\/\1>/gi, ' ')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/gi, ' ').replace(/&amp;/gi, '&').replace(/&quot;/gi, '"').replace(/&#39;/gi, "'")
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function buildArchiveOrgDescription(title: string, content: string, targetUrl: string): string {
+  const text = htmlToPlainText(content);
+  const sentences = text.match(/[^.!?]+[.!?]+/g) ?? [text];
+  let intro = '';
+  for (const sen of sentences) {
+    if ((intro + sen).length > 420) break;
+    intro += sen;
+  }
+  intro = (intro || text.slice(0, 380)).trim();
+  const link = targetUrl ? ` Read the full report: ${injectUTM(targetUrl, UTM_PARAMS.PDF)}` : '';
+  return `${title}. ${intro}${link}`.replace(/\s+/g, ' ').trim();
+}
+
+export async function runArchiveOrgBatch(batchNum: number = 1, rowsOverride?: SheetRow[]): Promise<void> {
+  const rows = rowsOverride ?? await getRowsForContinuousArchiveOrgPosting(15);
+  if (rows.length === 0) { console.log('[ARCHIVEORG BATCH] No rows available'); return; }
+
+  const batchLabel = `Batch ${batchNum}`;
+  console.log(`\n[ARCHIVEORG BATCH] Starting ${batchLabel}... Found ${rows.length} rows`);
+
+  let posted = 0, failed = 0;
+  for (const row of rows) {
+    const pdfTitle = row.title || row.descriptionTitle || '';
+    const content = row.blogContent || '';
+    if (!content) { console.log(`  ⏭ Skipping row ${row.rowIndex} — no blog content`); continue; }
+
+    try {
+      let pdfPath = row.pdfPath?.trim();
+      if (!pdfPath) {
+        pdfPath = await htmlToPdf(content, makeSlug(pdfTitle), row.rowIndex);
+        await savePdfPath(row, pdfPath, undefined, 'newLogic').catch(() => {});
+      }
+      const page = await loginToArchiveOrg({ nickname: row.name });
+      const r = await postToArchiveOrg(page, {
+        filePath: pdfPath,
+        title: pdfTitle,
+        description: buildArchiveOrgDescription(pdfTitle, content, row.targetUrl),
+        keywords: [],
+      });
+      await saveSlotResult(row.rowIndex, 3, 'ArchiveOrg', { url: r.postUrl, status: 'Posted', batch: batchLabel });
+      console.log(`  ✅ Posted → ${r.postUrl}`);
+      recordPost('archiveorg');
+      posted++;
+    } catch (err: any) {
+      const kbEntry = recordError({ rawError: err.message, platform: 'archiveorg', stage: 'post', rowIndex: row.rowIndex, rowTitle: row.title, batchRun: batchNum });
+      await applyFix(kbEntry, { platform: 'archiveorg', accountName: row.name, rowIndex: row.rowIndex });
+      await saveSlotResult(row.rowIndex, 3, 'ArchiveOrg', { url: '', status: 'Failed', batch: batchLabel, error: err.message });
+      console.error(`  ❌ Row ${row.rowIndex} [${kbEntry.classification}]: ${err.message}`);
+      failed++;
+    } finally {
+      await closeArchiveOrgBrowser();
+    }
+    await new Promise(r => setTimeout(r, 1000));
+  }
+  console.log(`\n[ARCHIVEORG BATCH] ${batchLabel} complete: ${posted}/${rows.length} posted, ${failed} failed`);
+}
+
+// ── Figshare Batch ────────────────────────────────────────────────────────────
+// Shares New Logic slot 3 ("Blog Platform 3"/"Blog URL 3") with HackMD,
+// WordPress, Dev.to, 4shared, Telegraph, MediaFire and archive.org. Uploads the
+// row's PDF as a Figshare item; description/keywords built like archive.org's.
+
+export async function runFigshareBatch(batchNum: number = 1, rowsOverride?: SheetRow[]): Promise<void> {
+  const rows = rowsOverride ?? await getRowsForContinuousFigsharePosting(15);
+  if (rows.length === 0) { console.log('[FIGSHARE BATCH] No rows available'); return; }
+
+  const batchLabel = `Batch ${batchNum}`;
+  console.log(`
+[FIGSHARE BATCH] Starting ${batchLabel}... Found ${rows.length} rows`);
+
+  let posted = 0, failed = 0;
+  for (const row of rows) {
+    const pdfTitle = row.title || row.descriptionTitle || '';
+    const content = row.blogContent || '';
+    if (!content) { console.log(`  ⏭ Skipping row ${row.rowIndex} — no blog content`); continue; }
+
+    try {
+      let pdfPath = row.pdfPath?.trim();
+      if (!pdfPath) {
+        pdfPath = await htmlToPdf(content, makeSlug(pdfTitle), row.rowIndex);
+        await savePdfPath(row, pdfPath, undefined, 'newLogic').catch(() => {});
+      }
+      const page = await loginToFigshare({ nickname: row.name });
+      const r = await postToFigshare(page, {
+        filePath: pdfPath,
+        title: pdfTitle,
+        description: buildArchiveOrgDescription(pdfTitle, content, row.targetUrl),
+        keywords: [],
+      });
+      await saveSlotResult(row.rowIndex, 3, 'Figshare', { url: r.postUrl, status: 'Posted', batch: batchLabel });
+      console.log(`  ✅ Posted → ${r.postUrl}`);
+      recordPost('figshare');
+      posted++;
+    } catch (err: any) {
+      const kbEntry = recordError({ rawError: err.message, platform: 'figshare', stage: 'post', rowIndex: row.rowIndex, rowTitle: row.title, batchRun: batchNum });
+      await applyFix(kbEntry, { platform: 'figshare', accountName: row.name, rowIndex: row.rowIndex });
+      await saveSlotResult(row.rowIndex, 3, 'Figshare', { url: '', status: 'Failed', batch: batchLabel, error: err.message });
+      console.error(`  ❌ Row ${row.rowIndex} [${kbEntry.classification}]: ${err.message}`);
+      failed++;
+    } finally {
+      await closeFigshareBrowser();
+    }
+    await new Promise(r => setTimeout(r, 1000));
+  }
+  console.log(`
+[FIGSHARE BATCH] ${batchLabel} complete: ${posted}/${rows.length} posted, ${failed} failed`);
+}
+
 // ── Tistory Batch ─────────────────────────────────────────────────────────────
-// Shares slot 3 of the New Logic 3-slot system with HackMD, WordPress, and
-// Dev.to (see getRowsForContinuousTistoryPosting / saveSlotResult).
+// Shares slot 2 of the New Logic 3-slot system with Google Sites, Calisthenics, Notion,
+// LinkedIn Pulse and PdfHost ("Blog Platform 2"/"Blog URL 2"; see getRowsForContinuousTistoryPosting / saveSlotResult).
 export async function runTistoryBatch(batchNum: number = 1, rowsOverride?: SheetRow[]): Promise<void> {
   const rows = rowsOverride ?? await getRowsForContinuousTistoryPosting(15);
   if (rows.length === 0) { console.log('[TISTORY BATCH] No rows available'); return; }
@@ -1325,7 +1524,7 @@ export async function runTistoryBatch(batchNum: number = 1, rowsOverride?: Sheet
     const content = row.blogContent || '';
     if (!content) {
       console.log(`  ⏭ Skipping row ${row.rowIndex} — no blog content`);
-      await saveSlotResult(row.rowIndex, 3, 'Tistory', { url: '', status: 'Failed', batch: batchLabel, error: 'No blog content' });
+      await saveSlotResult(row.rowIndex, 2, 'Tistory', { url: '', status: 'Failed', batch: batchLabel, error: 'No blog content' });
       failed++;
       continue;
     }
@@ -1333,7 +1532,7 @@ export async function runTistoryBatch(batchNum: number = 1, rowsOverride?: Sheet
     const account = getTistoryAccountByNickname(row.name);
     if (!account) {
       console.log(`  ⏭ Skipping row ${row.rowIndex} — no active Tistory account for "${row.name}"`);
-      await saveSlotResult(row.rowIndex, 3, 'Tistory', { url: '', status: 'Failed', batch: batchLabel, error: `No active Tistory account for "${row.name}"` });
+      await saveSlotResult(row.rowIndex, 2, 'Tistory', { url: '', status: 'Failed', batch: batchLabel, error: `No active Tistory account for "${row.name}"` });
       failed++;
       continue;
     }
@@ -1345,19 +1544,19 @@ export async function runTistoryBatch(batchNum: number = 1, rowsOverride?: Sheet
       // this account's own "글쓰기" link points at when it isn't set.
       const r = await postToTistory(page, { blogName: account.blogName, title, content: finalContent });
       if (r.success) {
-        await saveSlotResult(row.rowIndex, 3, 'Tistory', { url: r.postUrl || '', status: 'Posted', batch: batchLabel });
+        await saveSlotResult(row.rowIndex, 2, 'Tistory', { url: r.postUrl || '', status: 'Posted', batch: batchLabel });
         console.log(`  ✅ Posted → ${r.postUrl}`);
         recordPost('tistory');
         posted++;
       } else {
-        await saveSlotResult(row.rowIndex, 3, 'Tistory', { url: '', status: 'Failed', batch: batchLabel, error: r.error });
+        await saveSlotResult(row.rowIndex, 2, 'Tistory', { url: '', status: 'Failed', batch: batchLabel, error: r.error });
         console.error(`  ❌ Row ${row.rowIndex}: ${r.error}`);
         failed++;
       }
     } catch (err: any) {
       const kbEntry = recordError({ rawError: err.message, platform: 'tistory', stage: 'post', rowIndex: row.rowIndex, rowTitle: row.title, batchRun: batchNum });
       await applyFix(kbEntry, { platform: 'tistory', accountName: row.name, rowIndex: row.rowIndex });
-      await saveSlotResult(row.rowIndex, 3, 'Tistory', { url: '', status: 'Failed', batch: batchLabel, error: err.message });
+      await saveSlotResult(row.rowIndex, 2, 'Tistory', { url: '', status: 'Failed', batch: batchLabel, error: err.message });
       console.error(`  ❌ Row ${row.rowIndex} [${kbEntry.classification}]: ${err.message}`);
       failed++;
     } finally {

@@ -10,6 +10,7 @@
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
+import { format } from 'util';
 import { classifyError, ErrorReason } from './browser/resilientBrowser.js';
 
 const RUNTIME_LOG  = path.resolve('logs/runtime.log');
@@ -265,19 +266,58 @@ export function recordFixOutcome(entryId: string, worked: boolean): void {
 // Call once at process start. Patches console.error/warn to also write to
 // logs/runtime.log as structured JSON lines for the monitor to tail.
 
+// Full console transcript: logs/console/console-<IST date>.log. runtime.log only ever
+// held errors/warnings, so silent outcomes ("No rows available", "Skipping...", how many
+// rows were found, posted/failed per row) vanished when the terminal closed — a platform
+// with 0 posts could not be diagnosed afterwards. Files older than 14 days are pruned.
+const CONSOLE_LOG_DIR = path.resolve('logs/console');
+const CONSOLE_KEEP_DAYS = 14;
+
+function istParts(d = new Date()): { date: string; time: string } {
+  const ist = new Date(d.getTime() + 5.5 * 3600 * 1000).toISOString();
+  return { date: ist.slice(0, 10), time: ist.slice(11, 19) };
+}
+
+function appendConsole(level: string, args: any[]): void {
+  try {
+    const { date, time } = istParts();
+    const text = format(...args).replace(/\u001b\[[0-9;]*m/g, '');
+    fs.mkdirSync(CONSOLE_LOG_DIR, { recursive: true });
+    fs.appendFileSync(path.join(CONSOLE_LOG_DIR, `console-${date}.log`), `[${time}]${level} ${text}\n`);
+  } catch { /* logging must never break a batch */ }
+}
+
+function pruneConsoleLogs(): void {
+  try {
+    const cutoff = Date.now() - CONSOLE_KEEP_DAYS * 86400 * 1000;
+    for (const f of fs.readdirSync(CONSOLE_LOG_DIR)) {
+      const p = path.join(CONSOLE_LOG_DIR, f);
+      if (/^console-\d{4}-\d{2}-\d{2}\.log$/.test(f) && fs.statSync(p).mtimeMs < cutoff) fs.unlinkSync(p);
+    }
+  } catch { /* nothing to prune */ }
+}
+
 export function initErrorInterceptor(): void {
   ensureLogsDir();
+  pruneConsoleLogs();
 
+  const origLog   = console.log.bind(console);
+  const origInfo  = console.info.bind(console);
   const origError = console.error.bind(console);
   const origWarn  = console.warn.bind(console);
 
+  console.log = (...args: any[]) => { origLog(...args); appendConsole('', args); };
+  console.info = (...args: any[]) => { origInfo(...args); appendConsole('', args); };
+
   console.error = (...args: any[]) => {
     origError(...args);
+    appendConsole(' ERROR', args);
     appendToLog('ERROR', args.map(String).join(' '));
   };
 
   console.warn = (...args: any[]) => {
     origWarn(...args);
+    appendConsole(' WARN', args);
     appendToLog('WARN', args.map(String).join(' '));
   };
 }

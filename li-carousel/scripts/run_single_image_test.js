@@ -2,7 +2,7 @@
 //
 // Given a sheet row number (or a count), for each row:
 //   1. Reads that row's title + URL from the Social Media sheet
-//   2. Fills images/briefs/template_infographic.txt with the title
+//   2. Fills a randomly picked images/briefs/template_infographic[_vN].txt with the title
 //   3. Runs generate_image.js to produce ONE image via ChatGPT
 //   4. Writes the resulting local image path back to the sheet (col E)
 //
@@ -84,6 +84,17 @@ async function findPendingRows(sheets, startRow, count) {
   return picked;
 }
 
+// Picks one infographic prompt at random for each image. Candidates are the files in images/briefs/ named
+// template_infographic.txt, template_infographic_v2.txt, template_infographic_v3.txt ... (reference copies such as
+// *-ORIGINAL.txt or *.v1-backup.txt do not match and are never used). Every candidate must contain {{TITLE}}.
+function pickTemplate() {
+  const dir = path.join(ROOT, 'images', 'briefs');
+  const files = fs.readdirSync(dir).filter(f => /^template_infographic(_v\d+)?\.txt$/.test(f));
+  if (files.length === 0) throw new Error(`No template_infographic*.txt found in ${dir}`);
+  const file = files[Math.floor(Math.random() * files.length)];
+  return { file, text: fs.readFileSync(path.join(dir, file), 'utf8') };
+}
+
 async function processRow(sheets, rowNum) {
   console.log(`\n${'='.repeat(60)}`);
   console.log(`ROW ${rowNum}`);
@@ -103,9 +114,9 @@ async function processRow(sheets, rowNum) {
   console.log(`Title: "${title}"`);
   console.log(`URL:   ${targetUrl}`);
 
-  const templatePath = path.join(ROOT, 'images', 'briefs', 'template_infographic.txt');
-  const template = fs.readFileSync(templatePath, 'utf8');
-  const filled = template.replaceAll('{{TITLE}}', title);
+  const picked = pickTemplate();
+  console.log(`Template: ${picked.file}`);
+  const filled = picked.text.replaceAll('{{TITLE}}', title);
 
   const slug = slugify(title);
   const promptPath = path.join(ROOT, 'images', 'briefs', `prompt_${slug}.txt`);

@@ -75,7 +75,7 @@ export async function loginToLinkmate(options?: {
   console.log('   Launching Linkmate browser...');
 
   browserContext = await chromium.launchPersistentContext(sessionDir, {
-    headless: true,
+    headless: process.env.HEADLESS !== 'false',
     executablePath: chromePath,
     viewport: { width: 1366, height: 900 },
     slowMo: 50,
@@ -124,7 +124,7 @@ export async function loginToLinkmate(options?: {
   console.log('   Navigating to Linkmate...');
   await page.goto('https://linkmate.mn.co/', { waitUntil: 'domcontentloaded', timeout: 30000 });
   // Wait for either the Create button (logged in) or sign-in link (not logged in)
-  await page.waitForSelector('a[title="Create"], a[href*="/sign_in"]', { timeout: 30000 }).catch(() => {});
+  await page.waitForSelector('button[data-id="global-creation-menu-button"], a[title="Create"], a[href*="/sign_in"]', { timeout: 10000 }).catch(() => {});
 
   const url = page.url();
   if (url.includes('/sign_in') || url.includes('/login')) {

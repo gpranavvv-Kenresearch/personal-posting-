@@ -11,6 +11,8 @@
 import fs from 'fs';
 import path from 'path';
 import type { ErrorKBEntry, ResolutionType } from './errorInterceptor.js';
+import { captureFailureEvidence } from './utils/failureEvidence.js';
+import { recordIncident, redact, type IncidentEvidence } from './utils/guardianLog.js';
 
 const HUMAN_ALERTS_FILE  = path.resolve('logs/human-alerts.json');
 const SKIP_ACCOUNTS_FILE = path.resolve('.sessions/skip-accounts.json');
@@ -72,11 +74,35 @@ function resolveSessionDir(platform: string, accountName?: string): string | nul
   return path.join(sessionRoot, folder);
 }
 
+// Platforms whose login is done BY HAND (Tistory = Kakao login + captcha): a cleared
+// session cannot be recreated automatically, so auto-fix must never touch it. (2026-10-06:
+// a "session ... logged out — log in again" error matched the 'login'/'session' rule in
+// errorInterceptor and 9 of 15 Tistory sessions were deleted in one batch.)
+const MANUAL_LOGIN_PLATFORMS = new Set(['tistory']);
+
+/** Old moved-aside sessions are kept for a week, then removed. */
+function pruneClearedSessions(root: string): void {
+  try {
+    const cutoff = Date.now() - 7 * 86400 * 1000;
+    for (const name of fs.readdirSync(root)) {
+      const p = path.join(root, name);
+      if (fs.statSync(p).mtimeMs < cutoff) fs.rmSync(p, { recursive: true, force: true });
+    }
+  } catch { /* best effort */ }
+}
+
 function clearSessionDir(dirPath: string): boolean {
   try {
     if (fs.existsSync(dirPath)) {
-      fs.rmSync(dirPath, { recursive: true, force: true });
-      console.log(`   🧹 Session cleared: ${dirPath}`);
+      // MOVE, don't delete: a wrongly "cleared" session (and its cookie-backup.json) can be
+      // moved back from .sessions/_cleared/. The original path is gone either way, so the
+      // next run still starts from a fresh profile and logs in again.
+      const root = path.resolve('.sessions', '_cleared');
+      fs.mkdirSync(root, { recursive: true });
+      const dest = path.join(root, `${path.basename(path.dirname(dirPath))}-${path.basename(dirPath)}-${Date.now()}`);
+      fs.renameSync(dirPath, dest);
+      console.log(`   🧹 Session moved aside (recoverable): ${dirPath} -> ${dest}`);
+      pruneClearedSessions(root);
       return true;
     }
     return false;
@@ -105,6 +131,30 @@ export async function applyFix(
 ): Promise<FixResult> {
   const { resolution_type, diagnosis, normalizedPattern } = entry;
 
+  // Live failure (called from a batch catch block with a row): save the screenshot + page
+  // details BEFORE any fix below closes the browser, and log one incident line for the
+  // nightly review. Never throws; a failed capture only leaves a note.
+  let liveEvidence: IncidentEvidence | undefined;
+  if (context.rowIndex !== undefined) {
+    try {
+      const rawError = entry.rawSamples[0] ?? normalizedPattern;
+      liveEvidence = await captureFailureEvidence({
+        platform: context.platform, account: context.accountName, rowIndex: context.rowIndex, error: rawError,
+      });
+      recordIncident({
+        platform: context.platform,
+        account: context.accountName ?? 'unknown',
+        rowIndex: context.rowIndex,
+        stage: entry.stage,
+        classification: entry.classification,
+        resolution: resolution_type,
+        error: redact(rawError).slice(0, 400),
+        errorPattern: normalizedPattern,
+        evidence: liveEvidence,
+      });
+    } catch { /* evidence must never break a batch */ }
+  }
+
   switch (resolution_type) {
 
     case 'wait-and-retry':
@@ -117,6 +167,14 @@ export async function applyFix(
       };
 
     case 'clear-session': {
+      if (MANUAL_LOGIN_PLATFORMS.has(context.platform.toLowerCase())) {
+        return {
+          applied: false,
+          action: 'clear-session',
+          description: `${context.platform} login is manual — session KEPT for ${context.accountName ?? 'account'}; log in again by hand (see the error message)`,
+          requiresHumanReview: true,
+        };
+      }
       const sessionDir = resolveSessionDir(context.platform, context.accountName);
       let cleared = false;
       if (sessionDir) {
@@ -203,6 +261,7 @@ export async function applyFix(
         rowIndex: context.rowIndex,
         errorPattern: normalizedPattern,
         diagnosis: diagnosis ?? 'No diagnosis available yet — run monitor cycle',
+        evidence: liveEvidence,
       });
       return {
         applied: false,

@@ -1,0 +1,36 @@
+Role & Task: Act as an expert B2B content strategist and M&A/strategy advisor. Write an 800-1000 word article for "{{REPORT_TITLE}}" targeting CXOs, founders, and decision-makers. Input Data: URL: {{REPORT_URL}}. Target Keywords: research and determine the most relevant long-tail SEO keywords for this market yourself from the report title and URL. Data Extraction & Sourcing Rules: Read and extract the core data, insights, and statistics directly from the provided URL. Search for and integrate at least 2-3 highly relevant, recent statistics from official government websites (e.g., cross-border trade data, foreign direct investment stats, .gov economic surveys) to map out the macro-synergies. Storytelling Angle: The Ecosystem Map (Strategic Alignment). Focus on cross-industry convergence, M&A targets, and macro-synergies. The narrative should be: "Industry boundaries are dissolving. Here is how different sectors are intersecting, and where the hidden alpha lies for founders and investors." Tone: Strategic, big-picture, investor/boardroom-focused, and highly professional. H2/H3 Tag Optimization Rules (CRITICAL): ZERO Generic Headings: Do NOT use "Market Trends", "Synergies", "Industry Overlaps", "Key Takeaways", or "Conclusion". Convergence-Driven H2s: Every H2 must highlight a specific intersection of industries, M&A activity, or macro-synergy using strong semantic keywords. (e.g., Instead of "New Partnerships", use "Mapping the Convergence: How Retail and Logistics are Merging into Retail-as-a-Service (RaaS)"). AEO/GEO Structure: Use H2s to define the specific ecosystems being mapped. Use H3s to break down the exact M&A targets, joint venture structures, or capital flows within that ecosystem. Ensure H2s act as direct, semantic answers to investor and CXO queries. Formatting Rules: Crucial Bullet Point Rule: Do NOT use short, 2-3 word fragments for bullet points. Every single bullet point must be a comprehensive, long sentence or two full lines of text that provides deep context and actionable insight. Optimization Rules: SEO/AIO/AEO: Use a "Key Intersections" bulleted list to clearly map out the converging sectors for AI summarization. GEO/LLM: Focus on entity relationships (e.g., how Sector A impacts Sector B). Use authoritative, analytical language that signals high expertise to Generative Engines. Ken Research Integration: Include 2-3 natural anchor text interlinks to Ken Research ecosystem, market mapping, or M&A reports. End with a strong CTA: "Download the Ken Research Ecosystem Map to discover untapped M&A and joint venture opportunities in your sector."
+
+OUTPUT FORMAT (mandatory) — return exactly the following sections, in this order, each under its own heading line exactly as written below. Do not add commentary before "SEO Title" or after the closing tag of the FINAL ARTICLE HTML.
+
+SEO Title
+A search-facing title, distinct from the article's own H1/headline. Must be unique, punchy, search-intent aligned. Do not include "Ken Research" in it.
+
+Meta Description
+A single-paragraph meta description (under 160 characters) summarizing the article for search results.
+
+Primary Search Intent
+One line naming the primary search intent this article satisfies.
+
+Primary Keyword
+The single primary target keyword.
+
+Secondary Semantic Topics
+A short list of secondary semantic topics/keywords covered.
+
+Suggested Snapshot Image Alt
+One descriptive alt-text line for the article's snapshot image.
+
+Key Snapshot Metrics for Image
+5-7 supported metrics, one per line, each in the exact format "Label: Value" (e.g. "Market Size 2025: USD 1.2 Billion", "CAGR 2025-2030: 8.4%", "Top Segment Share: Skincare 34%", "Key Player: PlayCore") — never freeform prose, never a citation chip (bare domain or "+N") as its own line.
+
+Key Qualitative Insights for Image 2
+Up to three optional lines feeding a second chart (rendered as bubbles/tiles, never bar/line/pie/donut) — omit any the report doesn't support, never fabricate: "Growth Drivers: phrase 1; phrase 2; phrase 3" (semicolon-separated, 3-4 short driver phrases, most important first), "Competitive Landscape: Name1 X%, Name2 Y%, Name3 Z%" (comma-separated, same companies/figures as any Key Player/Market Share data already given, do not re-derive different numbers), "Regional Landscape: Region1 X%, Region2 Y%, Region3 Z%" (comma-separated, 3-6 leading geographies by share).
+
+Internal Link Map
+For each Ken Research link used in the article: Anchor / Verified URL / Report publication date or year if available / Intended H2 section / Why relevant / Supporting contextual trend or claim if available. Include the Ken Research homepage branding link, the Primary Report as the final CTA, and 2-4 adjacent report links.
+
+External Source Map
+For each external (government/official) source used: Source or anchor / Official URL / Claim supported / Intended placement.
+
+FINAL ARTICLE
+ONE complete, clean HTML article — use <h1> for the title, <h2>/<h3> for subheadings, <p> for paragraphs, <ul>/<li> for lists, and <a href="..."> for every interlink. No markdown syntax anywhere inside the HTML (no #, **, -, etc.). Directly after the introduction (before the first <h2>) include exactly one header image placeholder as a bare tag: <img src="YOUR_IMAGE_URL_HERE" alt="[descriptive alt text naming the market, geography and key figures]"> with no figure, figcaption, width, height or loading attributes. No other image placeholder anywhere.

@@ -34,6 +34,41 @@ async function findTinyMceFrame(page: Page): Promise<Frame | null> {
   return null;
 }
 
+const COMPLETE_MAX_ATTEMPTS = 36;  // × ~10s per attempt ≈ 6 minutes of retrying "완료"
+const SETTLE_MAX_MS = 120_000;     // give a heavy paste up to 2 minutes
+const SETTLE_STABLE_CHECKS = 4;    // body must be unchanged for 4 consecutive 1s checks
+
+// Poll the TinyMCE body until its HTML stops changing and no pasted image is still a
+// blob:/data: placeholder (those get swapped for hosted URLs as TinyMCE uploads them).
+async function waitForEditorToSettle(
+  frame: Frame,
+  page: Page,
+): Promise<{ ok: boolean; chars: number; waitedMs: number }> {
+  const start = Date.now();
+  let lastSig = '';
+  let stable = 0;
+  let chars = 0;
+  while (Date.now() - start < SETTLE_MAX_MS) {
+    await page.waitForTimeout(1000);
+    const snap = await frame
+      .evaluate((sel) => {
+        const body = document.querySelector(sel) as HTMLElement | null;
+        if (!body) return null;
+        const pending = Array.from(body.querySelectorAll('img')).filter(i => /^(blob:|data:)/.test(i.getAttribute('src') || '')).length;
+        return { len: body.innerHTML.length, text: (body.innerText || '').length, pending };
+      }, BODY_EDITOR_SEL)
+      .catch(() => null);
+    if (!snap) { stable = 0; continue; }
+    chars = snap.text;
+    const sig = `${snap.len}|${snap.pending}`;
+    if (sig === lastSig && snap.pending === 0 && snap.text > 0) stable++;
+    else stable = 0;
+    lastSig = sig;
+    if (stable >= SETTLE_STABLE_CHECKS) return { ok: true, chars, waitedMs: Date.now() - start };
+  }
+  return { ok: false, chars, waitedMs: Date.now() - start };
+}
+
 export async function postToTistory(
   page: Page,
   params: { blogName?: string; title: string; content: string },
@@ -150,13 +185,38 @@ export async function postToTistory(
     await page.keyboard.press('Delete').catch(() => {});
     await page.waitForTimeout(300);
     await page.keyboard.press('Control+V');
-    await page.waitForTimeout(2000);
 
+    // TinyMCE keeps processing a big paste (cleanup, image re-hosting) for a long
+    // time — the old fixed 2s wait clicked "완료" while it was still settling.
+    console.log('   Waiting for the editor to finish processing the paste...');
+    // Informational only — the body-length reading is NOT trusted as a gate (it read 1 char
+    // on a paste that was working, 2026-10-05).
+    const settled = await waitForEditorToSettle(editorFrame, page);
+    console.log(`   Editor ${settled.ok ? 'settled' : 'still changing'} after ${settled.waitedMs / 1000}s (reads ${settled.chars} chars)`);
+
+    // Click "완료" until the publish-settings layer actually opens: the button can be
+    // present but inert while the editor is still busy, so retry every 5s.
     console.log('   Clicking "완료" (Complete) to open publish settings...');
     const completeBtn = page.locator(COMPLETE_BUTTON_SEL).first();
-    await completeBtn.waitFor({ state: 'visible', timeout: 15000 });
-    await completeBtn.click();
-    await page.waitForTimeout(2500);
+    const publishBtnProbe = page.locator(PUBLISH_BUTTON_SEL).first();
+    let layerOpen = false;
+    for (let attempt = 1; attempt <= COMPLETE_MAX_ATTEMPTS && !layerOpen; attempt++) {
+      try {
+        if (!(await publishBtnProbe.isVisible().catch(() => false))) {
+          await completeBtn.waitFor({ state: 'visible', timeout: 5000 });
+          await completeBtn.click({ timeout: 5000 });
+        }
+        await publishBtnProbe.waitFor({ state: 'visible', timeout: 5000 });
+        layerOpen = true;
+      } catch {
+        console.log(`   ⏳ Publish settings not open yet (attempt ${attempt}/${COMPLETE_MAX_ATTEMPTS}) — retrying in 5s...`);
+        await page.waitForTimeout(5000);
+      }
+    }
+    if (!layerOpen) {
+      return { success: false, error: `"완료" never opened the publish settings after ${COMPLETE_MAX_ATTEMPTS} attempts.` };
+    }
+    await page.waitForTimeout(500);
 
     console.log('   Selecting visibility option...');
     const visibilityRadio = page.locator(VISIBILITY_RADIO_SEL).first();

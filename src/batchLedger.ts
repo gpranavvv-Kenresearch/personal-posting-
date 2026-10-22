@@ -32,6 +32,8 @@
 
 import fs from 'fs';
 import path from 'path';
+import { runWithWatchdog, WatchdogTimeout, SLOT_MAX_MS } from './utils/slotWatchdog.js';
+import { SlotGate, parseConcurrency } from './utils/slotQueue.js';
 
 export interface DailySlot {
   /** "HH:MM" in IST, 24h. */
@@ -39,6 +41,10 @@ export interface DailySlot {
   /** Human label — must be unique per day (e.g. "FB Batch 1", "Linkmate 2/2"). */
   label: string;
   run: () => Promise<void>;
+  /** Skip slotWatchdog (for slots that never open a browser, e.g. the daily summary). */
+  noWatchdog?: boolean;
+  /** Never opens a browser (API-only or sheet-only): may run alongside another batch when SLOT_CONCURRENCY limits browser batches. */
+  parallelOk?: boolean;
 }
 
 interface LedgerEntry {
@@ -49,7 +55,13 @@ interface LedgerEntry {
   error?: string;
   /** PID of the daemon that ran it — a 'running' entry from another PID means that daemon died mid-batch. */
   pid?: number;
+  /** How many times this slot has been started today (watchdog retries bump it). */
+  attempts?: number;
+  /** Set when slotWatchdog killed the run (silent / overran) — eligible for one retry. */
+  watchdog?: boolean;
 }
+
+const MAX_ATTEMPTS = 2;
 
 interface Ledger {
   date: string;
@@ -114,8 +126,19 @@ function writeLedger(l: Ledger): void {
 export function ledgerHas(label: string): boolean {
   const e = readLedger().slots[label];
   if (!e) return false;
-  if (e.status === 'running' && e.pid && e.pid !== process.pid) return false;
-  return true;
+  return !needsRerun(e);
+}
+
+/** A ledger entry that must be picked up again: orphaned by a dead daemon, stuck
+ * `running` far past the watchdog's max runtime (should be impossible now — belt
+ * and braces), or killed by the watchdog with a retry still available. */
+function needsRerun(e: LedgerEntry): boolean {
+  if (e.status === 'running') {
+    if (e.pid && e.pid !== process.pid) return true;
+    const ageMs = Date.now() - new Date(e.startedAt).getTime();
+    return ageMs > SLOT_MAX_MS + 10 * 60_000;
+  }
+  return e.status === 'error' && !!e.watchdog && (e.attempts ?? 1) < MAX_ATTEMPTS;
 }
 
 export function ledgerMark(label: string, entry: Partial<LedgerEntry> & { status: LedgerEntry['status'] }): void {
@@ -144,15 +167,93 @@ export function ledgerSummary(): { date: string; done: string[]; running: string
  */
 export async function runSlotOnce(slot: DailySlot, opts: { catchUp?: boolean } = {}): Promise<boolean> {
   if (ledgerHas(slot.label)) return false;
-  ledgerMark(slot.label, { status: 'running', startedAt: new Date().toISOString(), catchUp: !!opts.catchUp, pid: process.pid });
-  const tag = opts.catchUp ? 'CATCH-UP' : 'CRON';
-  console.log(`\n[${nowIstString()}] ▶ ${slot.label}  (${tag}, scheduled ${slot.time} IST)`);
+  // One batch at a time (SLOT_CONCURRENCY=1) so only one Chrome-driving batch uses RAM at once. Slots that never
+  // open a browser (summary, API-only, sheet-only) skip the queue. Unset or 0 = no queue, the old behaviour.
+  const gate = getGate();
+  if (!gate.enabled || slot.noWatchdog || slot.parallelOk) return runSlotNow(slot, opts);
+  if (queuedLabels.has(slot.label)) return false; // already waiting (cron and the sweeper can both ask)
+  queuedLabels.add(slot.label);
+  if (gate.running >= gate.limit) {
+    console.log(`[${nowIstString()}] ⏳ ${slot.label} (scheduled ${slot.time}) waits its turn: ${gate.running} batch running, ${gate.waiting} ahead in the queue`);
+  }
+  const release = await gate.acquire();
+  queuedLabels.delete(slot.label);
   try {
-    await slot.run();
+    if (ledgerHas(slot.label)) return false; // ran while it was waiting
+    if (nowIstMinutes() > hhmmToMinutes(process.env.QUEUE_CUTOFF_IST || '23:30')) {
+      console.warn(`[${nowIstString()}] ⏭ ${slot.label} skipped: its turn came after QUEUE_CUTOFF_IST (${process.env.QUEUE_CUTOFF_IST || '23:30'} IST). Not marked in the ledger.`);
+      return false;
+    }
+    return await runSlotNow(slot, opts);
+  } finally {
+    release();
+  }
+}
+
+/**
+ * For the end-of-day summary: block until every OTHER slot that is already due today has finished (no ledger entry
+ * yet = still queued behind SLOT_CONCURRENCY, or `running`), so the total is printed once, not mid-run. Gives up at
+ * QUEUE_CUTOFF_IST (slots whose turn comes later are skipped anyway). Keeps the waiting slot's ledger entry fresh so the
+ * catch-up sweeper doesn't treat it as stuck.
+ */
+export async function waitForOtherSlots(slots: DailySlot[], selfLabel: string, pollMs = 30_000): Promise<void> {
+  const cutoff = hhmmToMinutes(process.env.QUEUE_CUTOFF_IST || '23:30');
+  let announced = false;
+  for (;;) {
+    const ledger = readLedger();
+    const nowMin = nowIstMinutes();
+    const pending = slots.filter((s) => {
+      if (s.label === selfLabel || hhmmToMinutes(s.time) > nowMin) return false;
+      const e = ledger.slots[s.label];
+      return !e || e.status === 'running' || needsRerun(e);
+    });
+    if (pending.length === 0) return;
+    if (nowMin > cutoff) {
+      console.warn(`[${nowIstString()}] ${selfLabel}: cutoff reached with ${pending.length} slot(s) unfinished (${pending.map((p) => p.label).join(', ')}) - printing anyway`);
+      return;
+    }
+    if (!announced) {
+      console.log(`[${nowIstString()}] ${selfLabel}: waiting for ${pending.length} slot(s) to finish first (${pending.slice(0, 5).map((p) => p.label).join(', ')}${pending.length > 5 ? ', ...' : ''})`);
+      announced = true;
+    }
+    ledgerMark(selfLabel, { status: 'running', startedAt: new Date().toISOString() });
+    await new Promise((r) => setTimeout(r, pollMs));
+  }
+}
+
+// Built on first use (not at import) so SLOT_CONCURRENCY from .env is always seen, whatever the import order.
+let gateInstance: SlotGate | undefined;
+function getGate(): SlotGate {
+  return (gateInstance ??= new SlotGate(parseConcurrency(process.env.SLOT_CONCURRENCY)));
+}
+const queuedLabels = new Set<string>();
+
+/** One line for the startup banner. */
+export function slotConcurrencyDescription(): string {
+  const gate = getGate();
+  return gate.enabled
+    ? `SLOT_CONCURRENCY=${gate.limit}: at most ${gate.limit} browser batch(es) at a time, the rest wait in schedule order`
+    : 'SLOT_CONCURRENCY not set: batches overlap whenever one runs past the next slot (old behaviour)';
+}
+
+async function runSlotNow(slot: DailySlot, opts: { catchUp?: boolean } = {}): Promise<boolean> {
+  if (ledgerHas(slot.label)) return false;
+  const attempts = (readLedger().slots[slot.label]?.attempts ?? 0) + 1;
+  ledgerMark(slot.label, {
+    status: 'running', startedAt: new Date().toISOString(), catchUp: !!opts.catchUp, pid: process.pid,
+    attempts, watchdog: false, error: undefined, endedAt: undefined,
+  });
+  const tag = opts.catchUp ? 'CATCH-UP' : 'CRON';
+  console.log(`\n[${nowIstString()}] ▶ ${slot.label}  (${tag}, scheduled ${slot.time} IST${attempts > 1 ? `, attempt ${attempts}` : ''})`);
+  try {
+    // In-process slots (cheap, no browser) skip the watchdog.
+    if (slot.noWatchdog) await slot.run();
+    else await runWithWatchdog(slot.label, slot.run);
     ledgerMark(slot.label, { status: 'done', endedAt: new Date().toISOString() });
   } catch (err: any) {
-    ledgerMark(slot.label, { status: 'error', endedAt: new Date().toISOString(), error: String(err?.message || err) });
-    console.error(`[${slot.label}] Error: ${err?.message || err}`);
+    const watchdog = err instanceof WatchdogTimeout;
+    ledgerMark(slot.label, { status: 'error', endedAt: new Date().toISOString(), error: String(err?.message || err), watchdog });
+    console.error(`[${slot.label}] ${watchdog ? `⏱ WATCHDOG killed slot (${err.message})${attempts < MAX_ATTEMPTS ? ' — will be retried once' : ' — retries exhausted'}` : 'Error'}: ${err?.message || err}`);
   }
   return true;
 }
@@ -184,7 +285,7 @@ export function findMissedSlots(slots: DailySlot[], now = new Date()): DailySlot
       if (hhmmToMinutes(s.time) + graceMinutes() > nowMin) return false;
       const e = ledger.slots[s.label];
       if (!e) return true;
-      return e.status === 'running' && !!e.pid && e.pid !== process.pid; // orphaned by a dead daemon
+      return needsRerun(e); // orphaned by a dead daemon, stuck running, or killed by the watchdog
     })
     .sort((a, b) => hhmmToMinutes(a.time) - hhmmToMinutes(b.time));
 }
@@ -196,6 +297,13 @@ async function sweep(slots: DailySlot[]): Promise<void> {
     const missed = findMissedSlots(slots);
     if (missed.length === 0) return;
     console.log(`\n[${nowIstString()}] ⏪ Catch-up: ${missed.length} missed slot(s) today → ${missed.map((m) => `${m.time} ${m.label}`).join(', ')}`);
+    if (getGate().enabled) {
+      // The queue (SLOT_CONCURRENCY) already limits how many run at once and keeps schedule order (it is FIFO), so
+      // hand it every missed slot at once: all its places get used instead of one slot at a time. QUEUE_CUTOFF_IST
+      // stops a slot whose turn comes too late.
+      await Promise.all(missed.map((slot) => runSlotOnce(slot, { catchUp: true })));
+      return;
+    }
     for (const slot of missed) {
       // Re-check the cutoff before each one — a long catch-up chain must not
       // run into the night.

@@ -22,6 +22,7 @@ export const UTM_PARAMS = {
   Patreon: '?utm_source=patreon&utm_medium=referral&utm_campaign=automation',
   Notion: '?utm_source=notion&utm_medium=referral&utm_campaign=automation',
   Note: '?utm_source=note&utm_medium=referral&utm_campaign=automation',
+  Reddit: '?utm_source=reddit&utm_medium=referral&utm_campaign=automation',
   Naver: '?utm_source=naver&utm_medium=referral&utm_campaign=automation',
   Velog: '?utm_source=velog&utm_medium=referral&utm_campaign=automation',
   Coda: '?utm_source=coda&utm_medium=referral&utm_campaign=automation',

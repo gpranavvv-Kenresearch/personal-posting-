@@ -147,7 +147,7 @@ export async function loginToDevto(options?: {
   console.log(`   Dev.to session: ${sessionDir} (${account.email})`);
 
   browserContext = await chromium.launchPersistentContext(sessionDir, {
-    headless: true,
+    headless: process.env.HEADLESS !== 'false',
     executablePath: fs.existsSync(chromePath) ? chromePath : undefined,
     channel: fs.existsSync(chromePath) ? undefined : 'chrome',
     viewport: { width: 1366, height: 900 },

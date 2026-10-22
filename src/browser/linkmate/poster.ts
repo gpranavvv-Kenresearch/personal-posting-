@@ -1,6 +1,7 @@
 import { Page } from 'playwright';
 import * as cheerio from 'cheerio';
 import { injectUTM, UTM_PARAMS } from '../../utils/utm.js';
+import { openLinkmateArticleEditor } from '../mnco.js';
 
 const SMALL_DELAY = 500;
 
@@ -41,26 +42,11 @@ export async function postToLinkmate(
       contentWithUtm = $.html();
     }
 
-    // Wait for Create button then click
-    console.log('   Navigating to Linkmate composer...');
-    await page.waitForSelector('a[title="Create"]', { timeout: 30000 });
-    await page.locator('a[title="Create"]').first().click({ delay: 150 });
-    await sleep(800);
-
-    // Click on space name
-    console.log('   Selecting space...');
-    const spaceBtn = await page.waitForSelector('span.text-color-title-link.space-name.result-item', { timeout: 10000 }).catch(() => null);
-    if (spaceBtn) {
-      await spaceBtn.click();
-      await sleep(800);
-    }
-
-    // Click Article and wait for editor
-    console.log('   Clicking Article...');
-    await page.waitForSelector('a[title="Article"]', { timeout: 15000 });
-    await page.locator('a[title="Article"]').first().click({ delay: 150 });
-    // Wait for title editor to signal the article editor is fully loaded
-    await page.waitForSelector('p[data-placeholder="Title"]', { timeout: 30000 });
+    // Linkmate's Create menu is now a button[data-id="global-creation-menu-button"] -> space
+    // popup ("Daily Quest") -> "Article" link; the old a[title="Create"] is gone (2026-10-05).
+    // Opens the editor and waits for the title field — see openLinkmateArticleEditor in browser/mnco.ts.
+    console.log('   Navigating to the Linkmate article composer...');
+    await openLinkmateArticleEditor(page);
 
     // Fill title
     console.log('   Filling title...');
@@ -105,16 +91,23 @@ export async function postToLinkmate(
       const publishBtn = page.locator('a#post-publish-submit-button:not(.disabled)').first();
       await publishBtn.waitFor({ state: 'visible', timeout: 20000 });
       await publishBtn.click({ delay: 150 }).catch(() => {});
-      // Wait for navigation away from the editor
+      // Wait until we are on the FINAL post URL: /posts/<slug>. "Not /posts/new" is not enough —
+      // the editor autosaves to /posts/drafts/<slug> before publishing, and reading the URL at
+      // that moment recorded draft URLs as "posted" (5 of 14 Linkmate rows on 2026-10-06).
       await page.waitForFunction(
-        () => !window.location.href.includes('/posts/new'),
-        { timeout: 15000 }
+        () => /^\/posts\/(?!new$|drafts\/)[^/]+\/?$/.test(window.location.pathname),
+        { timeout: 30000 }
       ).catch(() => {});
     } catch (err) {
       console.warn(`   ⚠️ Could not click publish: ${(err as any).message}`);
     }
 
     const postUrl = page.url();
+    if (/\/posts\/(new|drafts\/)/.test(new URL(postUrl).pathname)) {
+      // Still in the editor / a draft — the post was NOT published. Fail the row (it stays retryable)
+      // instead of writing a draft URL to the sheet as a success.
+      throw new Error(`Publish did not complete — still on a draft/editor URL: ${postUrl}`);
+    }
     console.log(`   ✅ Post published. URL: ${postUrl}`);
 
     return {

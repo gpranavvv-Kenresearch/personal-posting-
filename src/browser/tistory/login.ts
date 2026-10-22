@@ -46,6 +46,14 @@ let browserContext: BrowserContext | null = null;
 let currentSessionDir: string | null = null;
 
 export async function closeTistoryBrowser(): Promise<void> {
+  // Backup of ALL cookies, incl. the session-only Kakao login cookies Chrome
+  // drops on an unclean shutdown (confirmed 2026-10-05: most saved accounts held
+  // only Tistory cookies, no _kawlt/_kawltea) — restored by loginToTistory.
+  try {
+    if (browserContext && currentSessionDir) {
+      fs.writeFileSync(path.join(currentSessionDir, 'cookie-backup.json'), JSON.stringify(await browserContext.cookies()));
+    }
+  } catch { /* best effort */ }
   await safeCloseContext(browserContext, { label: 'Tistory', sessionDir: currentSessionDir });
   browserContext = null;
 }
@@ -68,6 +76,9 @@ export async function loginToTistory(nickname: string): Promise<Page> {
     slowMo: 50,
     ignoreDefaultArgs: ['--enable-automation'],
     args: [
+      // Same fix as MediaFire/archive.org: without it Chrome purges session-only
+      // cookies (Kakao login) on every startup and the saved session comes back logged out.
+      '--restore-last-session',
       '--disable-blink-features=AutomationControlled',
       '--disable-renderer-backgrounding',
       '--disable-background-timer-throttling',
@@ -81,6 +92,19 @@ export async function loginToTistory(nickname: string): Promise<Page> {
     userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
   });
 
+  try {
+    const backupFile = path.join(sessionDir, 'cookie-backup.json');
+    if (fs.existsSync(backupFile)) {
+      const saved: any[] = JSON.parse(fs.readFileSync(backupFile, 'utf8'));
+      const have = new Set((await browserContext.cookies()).map(c => `${c.name}|${c.domain}`));
+      const missing = saved.filter(c => !have.has(`${c.name}|${c.domain}`));
+      if (missing.length > 0) {
+        await browserContext.addCookies(missing);
+        console.log(`   ♻️  Restored ${missing.length} cookie(s) the profile had lost.`);
+      }
+    }
+  } catch { /* best effort */ }
+
   const existingPages = browserContext.pages();
   const page = existingPages.length > 0 ? existingPages[0] : await browserContext.newPage();
   for (const p of existingPages.slice(1)) await p.close().catch(() => {});
@@ -93,5 +117,14 @@ export async function loginToTistory(nickname: string): Promise<Page> {
   console.log('   Opening tistory.com with saved session...');
   await page.goto('https://www.tistory.com/', { waitUntil: 'domcontentloaded', timeout: 30000 });
   await sleep(3000);
+
+  // Cheap logged-out check: no TSSESSION cookie at all means the account was never
+  // logged in (or lost everything) — fail fast with the fix instead of a 15s
+  // selector timeout on the Kakao OAuth page.
+  const cookies = await browserContext.cookies('https://www.tistory.com');
+  if (!cookies.some(c => c.name === 'TSSESSION')) {
+    await closeTistoryBrowser();
+    throw new Error(`Tistory session for "${nickname}" is logged out — log in again: npx tsx src/tools/loginTistory.ts ${nickname}`);
+  }
   return page;
 }

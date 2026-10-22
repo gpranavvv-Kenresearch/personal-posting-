@@ -41,6 +41,13 @@ let browserContext: BrowserContext | null = null;
 let currentSessionDir: string | null = null;
 
 export async function closeSubstackBrowser(): Promise<void> {
+  // Backup of ALL cookies (incl. session-only ones Chrome drops on an unclean
+  // shutdown) — restored by loginToSubstack if the profile lost them.
+  try {
+    if (browserContext && currentSessionDir) {
+      fs.writeFileSync(path.join(currentSessionDir, 'cookie-backup.json'), JSON.stringify(await browserContext.cookies()));
+    }
+  } catch { /* best effort */ }
   await safeCloseContext(browserContext, { label: 'Substack', sessionDir: currentSessionDir });
   browserContext = null;
 }
@@ -48,6 +55,7 @@ export async function closeSubstackBrowser(): Promise<void> {
 export async function loginToSubstack(options?: {
   nickname?: string;
   manualMode?: boolean;  // if true, skip auto-type and wait for full manual login
+  visible?: boolean;     // real window (needed to type the emailed OTP); posting runs stay headless
 }): Promise<Page> {
   const account = options?.nickname
     ? getSubstackAccountByNickname(options.nickname) ?? getActiveSubstackAccount()
@@ -69,13 +77,14 @@ export async function loginToSubstack(options?: {
   console.log('   Launching Substack browser...');
 
   browserContext = await chromium.launchPersistentContext(sessionDir, {
-    headless: true,
+    headless: !options?.visible && process.env.HEADLESS !== 'false',
     executablePath: chromePath,
     viewport: { width: 1280, height: 720 },
     slowMo: 50,
     ignoreDefaultArgs: ['--enable-automation'],
     args: [
-      '--start-minimized',
+      '--restore-last-session', // keep session-only cookies across restarts (same fix as MediaFire/Tistory)
+      ...(options?.visible ? [] : ['--start-minimized']),
       '--window-size=1280,720',
       '--disable-blink-features=AutomationControlled',
       '--disable-renderer-backgrounding',
@@ -97,9 +106,22 @@ export async function loginToSubstack(options?: {
     (globalThis as any).window.chrome = (globalThis as any).window.chrome || { runtime: {} };
   });
 
+  try {
+    const backupFile = path.join(sessionDir, 'cookie-backup.json');
+    if (fs.existsSync(backupFile)) {
+      const saved: any[] = JSON.parse(fs.readFileSync(backupFile, 'utf8'));
+      const have = new Set((await browserContext.cookies()).map(c => `${c.name}|${c.domain}`));
+      const missing = saved.filter(c => !have.has(`${c.name}|${c.domain}`));
+      if (missing.length > 0) {
+        await browserContext.addCookies(missing);
+        console.log(`   ♻️  Restored ${missing.length} cookie(s) the profile had lost.`);
+      }
+    }
+  } catch { /* best effort */ }
+
   // Minimize window — wait for browser to fully init before CDP call
   await sleep(600);
-  try {
+  if (!options?.visible) try {
     const tmpPage = browserContext.pages()[0] || await browserContext.newPage();
     const cdp = await browserContext.newCDPSession(tmpPage);
     const { windowId } = await cdp.send('Browser.getWindowForTarget');
@@ -228,7 +250,11 @@ async function main() {
   console.log(`\n🔐 Substack Login${nickname ? ` (${nickname})` : ''}`);
 
   try {
-    const page = await loginToSubstack({ nickname });
+    await loginToSubstack({ nickname, visible: true });
+    await sleep(3000);
+    await closeSubstackBrowser(); // writes cookie-backup.json
+    console.log('\n✅ Session saved (cookie backup written).');
+    process.exit(0);
     console.log('\n✅ Session saved. You can now run the full agent.');
     console.log('   Press Ctrl+C to exit.');
     await new Promise(() => {}); // Keep browser open

@@ -26,7 +26,7 @@
  *   npm run dev -- run-calisthenics-batch   → run Calisthenics batch once now
  *   npm run dev -- run-substack-batch       → run Substack batch once now
  *   npm run dev -- run-hackmd-batch         → run HackMD batch once now
- *   npm run dev -- run-tistory-batch        → run Tistory batch once now (New Logic slot 3)
+ *   npm run dev -- run-tistory-batch        → run Tistory batch once now (New Logic slot 2)
  *   npm run dev -- run-instagram-batch      → run Instagram batch once now (Social Media sheet, needs "Images URL")
  *   npm run dev -- save-medium-session <nickname> → login & save Medium cookies
  *   npm run dev -- save-linkmate-session <nickname> → login & save Linkmate cookies
@@ -60,10 +60,15 @@ import fs from 'fs';
 import path from 'path';
 import { spawn, type ChildProcess } from 'child_process';
 import { initErrorInterceptor } from './errorInterceptor.js';
+import { installBrowserTracker } from './utils/failureEvidence.js';
 import { startCoordinatorDaemon } from './scheduler-new.js';
 
 // Patch console.error/warn to stream to logs/runtime.log for monitor
 initErrorInterceptor();
+
+// Remember open Playwright contexts so a failed post can save a screenshot + page details
+// (src/utils/failureEvidence.ts) for the nightly review. Wraps launchPersistentContext only.
+installBrowserTracker();
 
 // Blocks Windows sleep (SetThreadExecutionState) for as long as this daemon
 // is alive. Tied to this process only — killing/crashing it lets the laptop
@@ -210,6 +215,54 @@ async function main() {
     return;
   }
 
+  if (mode === 'run-mediafire-batch') {
+    // MediaFire reads from the "New Logic" tab (slot 3), like 4shared.
+    let mediaFireRowOverride: any[] | undefined;
+    if (rowOverrideArg !== undefined) {
+      const { getSheetRowByIndex } = await import('./sheets/sheets.js');
+      const row = await getSheetRowByIndex(rowOverrideArg, 'newLogic');
+      if (!row) { console.error(`Row ${rowOverrideArg} not found.`); process.exit(1); }
+      mediaFireRowOverride = [row];
+    }
+    console.log(`▶ Running MediaFire batch now${rowOverrideArg ? ` (row ${rowOverrideArg})` : ''}...\n`);
+    const { runMediaFireBatch } = await import('./coordinator/masterCoordinator.js');
+    await runMediaFireBatch(1, mediaFireRowOverride);
+    console.log('\n✅ MediaFire batch complete');
+    return;
+  }
+
+  if (mode === 'run-figshare-batch') {
+    // Figshare reads from the "New Logic" tab (slot 3), like archive.org/MediaFire.
+    let figshareRowOverride: any[] | undefined;
+    if (rowOverrideArg !== undefined) {
+      const { getSheetRowByIndex } = await import('./sheets/sheets.js');
+      const row = await getSheetRowByIndex(rowOverrideArg, 'newLogic');
+      if (!row) { console.error(`Row ${rowOverrideArg} not found.`); process.exit(1); }
+      figshareRowOverride = [row];
+    }
+    console.log(`▶ Running Figshare batch now${rowOverrideArg ? ` (row ${rowOverrideArg})` : ''}...\n`);
+    const { runFigshareBatch } = await import('./coordinator/masterCoordinator.js');
+    await runFigshareBatch(1, figshareRowOverride);
+    console.log('\n✅ Figshare batch complete');
+    return;
+  }
+
+  if (mode === 'run-archiveorg-batch') {
+    // archive.org reads from the "New Logic" tab (slot 3), like 4shared/MediaFire.
+    let archiveOrgRowOverride: any[] | undefined;
+    if (rowOverrideArg !== undefined) {
+      const { getSheetRowByIndex } = await import('./sheets/sheets.js');
+      const row = await getSheetRowByIndex(rowOverrideArg, 'newLogic');
+      if (!row) { console.error(`Row ${rowOverrideArg} not found.`); process.exit(1); }
+      archiveOrgRowOverride = [row];
+    }
+    console.log(`▶ Running archive.org batch now${rowOverrideArg ? ` (row ${rowOverrideArg})` : ''}...\n`);
+    const { runArchiveOrgBatch } = await import('./coordinator/masterCoordinator.js');
+    await runArchiveOrgBatch(1, archiveOrgRowOverride);
+    console.log('\n✅ archive.org batch complete');
+    return;
+  }
+
   if (mode === 'run-group-batch') {
     const groupName = process.argv[3];
     if (!groupName) {
@@ -322,9 +375,18 @@ async function main() {
   }
 
   if (mode === 'run-linkedin-pulse-batch') {
-    console.log('▶ Running LinkedIn Pulse batch now...\n');
+    // LinkedIn Pulse reads from the "New Logic" tab (slot 2); --row=N runs exactly that row
+    // (its "Name" column picks the account, e.g. shivani).
+    let pulseRowOverride: any[] | undefined;
+    if (rowOverrideArg !== undefined) {
+      const { getSheetRowByIndex } = await import('./sheets/sheets.js');
+      const row = await getSheetRowByIndex(rowOverrideArg, 'newLogic');
+      if (!row) { console.error(`Row ${rowOverrideArg} not found.`); process.exit(1); }
+      pulseRowOverride = [row];
+    }
+    console.log(`▶ Running LinkedIn Pulse batch now${rowOverrideArg ? ` (row ${rowOverrideArg})` : ''}...\n`);
     const { runLinkedinPulseBatch } = await import('./coordinator/masterCoordinator.js');
-    await runLinkedinPulseBatch();
+    await runLinkedinPulseBatch(1, pulseRowOverride);
     console.log('\n✅ LinkedIn Pulse batch complete');
     return;
   }
@@ -332,7 +394,18 @@ async function main() {
   if (mode === 'run-calisthenics-batch') {
     console.log('▶ Running Calisthenics batch now...\n');
     const { runCalisthenicsNBatch } = await import('./coordinator/masterCoordinator.js');
-    await runCalisthenicsNBatch();
+    // --account=<nickname> runs only that account's first pending row (debugging one account).
+    const accArg = process.argv.find(a => a.startsWith('--account='))?.split('=')[1]?.trim().toLowerCase();
+    if (accArg) {
+      const { getRowsForContinuousCalisthenicsPosting } = await import('./sheets/sheets.js');
+      const pending = await getRowsForContinuousCalisthenicsPosting(300);
+      const mine = pending.filter(r => String(r.name || '').trim().toLowerCase() === accArg);
+      if (mine.length === 0) { console.error(`No pending Calisthenics row for account "${accArg}" (checked ${pending.length} pending rows).`); return; }
+      console.log(`  Account "${accArg}": ${mine.length} pending row(s) — running the first (sheet row ${mine[0].rowIndex}).`);
+      await runCalisthenicsNBatch(1, [mine[0]]);
+    } else {
+      await runCalisthenicsNBatch();
+    }
     console.log('\n✅ Calisthenics batch complete');
     return;
   }
@@ -697,13 +770,13 @@ async function main() {
     const fs = await import('fs');
     if (!fs.default.existsSync(sessionDir)) fs.default.mkdirSync(sessionDir, { recursive: true });
     const ctx = await chromium.launchPersistentContext(sessionDir, {
-      headless: true,
+      headless: false, // interactive login — must be a visible window
       executablePath: chromePath,
       viewport: { width: 1280, height: 720 },
       slowMo: 50,
       ignoreDefaultArgs: ['--enable-automation'],
       args: [
-        '--start-minimized',
+        '--restore-last-session',
         '--disable-blink-features=AutomationControlled',
         '--no-first-run', '--no-default-browser-check',
         '--disable-session-crashed-bubble', '--disable-infobars',
@@ -727,6 +800,61 @@ async function main() {
     console.log('\n   Saving session & closing browser...');
     await ctx.close();
     console.log(`\n✅ Session saved for ${nickname}! (${sessionDir})`);
+    return;
+  }
+
+  if (mode === 'save-reddit-session') {
+    const nickname = process.argv[3];
+    if (!nickname) {
+      console.error('❌ Usage: npm run dev -- save-reddit-session <nickname>');
+      process.exit(1);
+    }
+    const { loginToReddit, closeRedditBrowser } = await import('./browser/reddit/login.js');
+    console.log(`\n🔐 Opening Reddit browser for: ${nickname} (visible — log in manually)`);
+    const page = await loginToReddit({ nickname, visible: true });
+    // Leave the window open — close it yourself when done (or press Enter here to
+    // close it and write the cookie backup). The profile persists either way.
+    process.stdout.write('\n✅ Logged in. Close the browser window yourself when finished (or press Enter here to close it): ');
+    await new Promise<void>(resolve => {
+      page.context().on('close', () => resolve());
+      process.stdin.resume();
+      process.stdin.setEncoding('utf8');
+      process.stdin.once('data', () => { process.stdin.pause(); resolve(); });
+    });
+    await closeRedditBrowser().catch(() => {}); // writes cookie-backup.json if still open
+    console.log(`\n✅ Reddit session saved for ${nickname}!`);
+    process.exit(0);
+  }
+
+  // Generate (no posting) a Reddit post via ChatGPT: title + body + POV image
+  // Usage: npm run dev -- reddit-generate "<topic>"
+  if (mode === 'reddit-generate') {
+    const topic = process.argv[3];
+    if (!topic) {
+      console.error('❌ Usage: npm run dev -- reddit-generate "<topic>"');
+      process.exit(1);
+    }
+    const { generateRedditPost } = await import('./agents/redditPostAgent.js');
+    const post = await generateRedditPost({ topic });
+    console.log(`\nTITLE: ${post.title}\n\n${post.body}\n\nIMAGE: ${post.imagePath}`);
+    process.exit(0);
+  }
+
+  // One live image post to a Reddit profile (headless unless HEADLESS=false)
+  // Usage: npm run dev -- reddit-test-post <nickname> <imagePath> "<title>"
+  if (mode === 'reddit-test-post') {
+    const [nickname, imagePath, title] = process.argv.slice(3);
+    if (!nickname || !imagePath || !title) {
+      console.error('❌ Usage: npm run dev -- reddit-test-post <nickname> <imagePath> "<title>"');
+      process.exit(1);
+    }
+    const { loginToReddit, closeRedditBrowser, getCurrentRedditAccount } = await import('./browser/reddit/login.js');
+    const { postToReddit } = await import('./browser/reddit/poster.js');
+    const page = await loginToReddit({ nickname });
+    const account = getCurrentRedditAccount()!;
+    const res = await postToReddit(page, { username: account.username, title, filePath: imagePath });
+    console.log(res.success ? `\n✅ Posted: ${res.postUrl}` : `\n❌ Failed: ${res.error}`);
+    await closeRedditBrowser();
     return;
   }
 

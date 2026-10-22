@@ -318,9 +318,17 @@ export async function runBlogGenBatch(opts: BlogGenBatchOptions = {}): Promise<{
           console.log(`   [PREFERRED SOURCE] ⚠️ Validation issues (non-fatal): ${preferredSourceCheck.issues.join(' | ')}`);
         }
 
+        // HARD RULE: every image is exactly <img src='URL'> (single quotes). The preferred-source step above
+        // re-serializes the whole article through cheerio, which rewrites single-quoted attributes back to
+        // double quotes - so normalize AGAIN here, after it, as the last step before the sheet write.
+        // Also guarantee the cover/header image is the very first thing in the article when one exists.
+        let finalHtml = normalizeImgTags(preferredSource.html, { title: blog.title || title }).html;
+        if (coverImageUrl && !finalHtml.includes(coverImageUrl)) finalHtml = `<img src='${coverImageUrl}'>
+${finalHtml}`;
+
         await saveGeneratedBlogToPool(row, {
           coverImageUrl,
-          html: preferredSource.html,
+          html: finalHtml,
           seoTitle: blog.seoTitle,
           metaDescription: blog.description,
           imageData: blog.imageData,

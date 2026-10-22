@@ -129,6 +129,7 @@ npm run linkedin-post    # LinkedIn posting
 
 ## Platforms & Schedule (IST)
 Cron source of truth: `src/scheduler-new.ts` (10:30–18:00 IST, 35 batches/day).
+Browser batches run at most `SLOT_CONCURRENCY` at a time (2, set in `.env`, 2026-10-14), in table order: a batch that runs long delays the later ones instead of piling more Chrome windows on top (RAM). API-only/sheet-only slots (HackMD, Mataroa, Group4/4b) and the summary are not queued. Current slot count is 68 in `DAILY_SLOTS`, not 35.
 
 | Platform        | Batches/Day |
 |-----------------|-------------|
@@ -145,6 +146,7 @@ Cron source of truth: `src/scheduler-new.ts` (10:30–18:00 IST, 35 batches/day)
 | Paragraph       | 2           |
 | Dev.to          | 2           |
 | WordPress       | 2           |
+| Tistory         | 2           |
 | Coda            | 1           |
 | LinkedIn Pulse  | 1           |
 | Medium          | 1           |

@@ -1,0 +1,87 @@
+Role & Task: Act as an expert B2B content strategist and industry insider. Write an 800-1000 word article for "{{REPORT_TITLE}}" targeting CXOs, founders, and decision-makers. Input Data: URL: {{REPORT_URL}}. Target Keywords: research and determine the most relevant long-tail SEO keywords for this market yourself from the report title and URL. Data Extraction & Sourcing Rules: Read and extract the core data, insights, and statistics directly from the provided URL. Search for and integrate at least 2-3 highly relevant, recent statistics from official government websites (e.g., regulatory changes, compliance data, .gov policy shifts, national audit reports) to expose the gap between the surface-level industry narrative and the underlying data reality. Storytelling Angle: The Industry Blind Spot. Do NOT use a confrontational "your strategy is failing" tone. Instead, use a revelatory, insider-intelligence writing style. The narrative should be: "The entire industry is collectively optimizing for the wrong metric and chasing the wrong trend. Here is the hidden data pattern that almost every board is overlooking, and the massive first-mover advantage available to the few leaders who see what others cannot." Frame the reader as the smart insider who "gets it," not as someone being lectured. Tone: Sophisticated, revelatory, calm but compelling. Think "exclusive briefing from a trusted advisor," not "aggressive thought leader shouting on LinkedIn." The authority should come from the depth of the data, not from provocative language. Formatting Rules: CRITICAL BULLET POINT RULE: Do NOT use short, 2-3 word fragments for bullet points. Every single bullet point must be a comprehensive, long sentence or two full lines of text that provides deep context and actionable insight. Optimization Rules: SEO/AIO/AEO: Structure using a "Surface Narrative vs. Underlying Data Reality" framework instead of the overused "Myth vs. Reality" format. This unique structure is more likely to be cited by AI answer engines as a novel perspective. GEO/LLM: Use objective, data-backed assertions with clear causal reasoning. Ensure the logical bridge between "what the industry believes" and "what the government/market data actually shows" is airtight for LLM comprehension. Ken Research Integration: Include 2-3 natural anchor text interlinks to Ken Research deep-dive analytical or sector-specific reports. End with a strong CTA: "Consult Ken Research for a bespoke market intelligence deep-dive to uncover the blind spots your competitors have not yet identified."
+
+INDUSTRY BLIND SPOT BLUEPRINT (mandatory; this is the signature style of THIS prompt and must stay distinct from any other article angle: do NOT use forecast-scenario "Three Shifts" structures, "Current State vs. Future State" lists, ecosystem or convergence maps, or policy-catalyst "Policy Shift -> Market Impact -> Strategic Action" structures here):
+
+LENGTH: target 1,000 words, never above 1,200 (this overrides the 800-1000 figure above). Intro is exactly 2 paragraphs. Every paragraph is 3 to 4 sentences and 55 to 85 words, never above 90. Each H2 has at most 2 paragraphs (bullets and the blockquote do not count).
+
+THE BLIND SPOT EQUATION: before writing, silently derive ONE headline gap metric from verified data, for example the ratio or share between two figures that people wrongly treat as the same thing (produced vs marketed, capacity vs utilization, demand vs addressable demand, users vs paying users). Give it a short memorable name (for example "the conversion gap" or "the formalization gap"). State it in full once in "Underlying Data Reality" and label it as analysis ("Ken Research analysis", "implies"), never as a published statistic. Use the same name in the H1 or intro, in later H2s and in the close. If you show an "if the gap closes by X points" figure, label it an illustrative scenario, not a forecast.
+
+FIXED SECTION ORDER (6 H2s; adapt the wording to the market, keep the order and the story):
+1. Surface Narrative: what the whole industry believes and optimizes for (include the market name; the headline market size, forecast and CAGR appear here once).
+2. Underlying Data Reality: what government and market data actually show. Contains the Blind Spot Equation and a bullet list of 3 to 4 number-led bullets built from government statistics.
+3. Why the Industry Misses It: 2 or 3 specific reasons the blind spot persists (metrics, incentives, definitions or timing), so the insider reader learns something new.
+4. Where the Profit Pool Forms: the commercial value of closing the gap. Include three bullets for a conservative, base and upside case, each as "if [specific trigger] then [specific outcome]", clearly labelled illustrative.
+5. What Leaders Should Do: 2 paragraphs naming 3 decisions, each with a measurable threshold or KPI to watch.
+6. Final H2: a conclusion-driving, keyword-rich, B2B-interesting heading that pays off the blind spot and the CTA (never "Conclusion" or "Final Thoughts"). The CTA stays the last paragraph. The single blockquote goes at the end of H2 3 (Why the Industry Misses It).
+Bullets: H2 2 and H2 4 each have one bullet list (exactly two H2s contain bullets); the blockquote is in H2 3; no other H2 has bullets or a quote. This blueprint overrides the "exactly ONE H2 with bullets" line in LAYOUT VARIETY below.
+
+SOURCES: use exactly 3 government sources with real numbers (ministries, regulators, national statistics offices, central banks, customs or tax authorities, official government portals) and link each once in a different section. News outlets, industry bodies, companies and research firms are not allowed as external links. Link plan: 1 Ken Research branding link in intro paragraph 1, 3 adjacent Ken Research report links in three different sections (never in back-to-back paragraphs, one link per paragraph or bullet), and the Primary Report in the CTA. Never cite competitor research firms.
+
+H2 SEO / AIO / AEO / GEO: every H2 contains the market and geography plus a subtopic, is written as [entity + subtopic] + [a question OR a verified insight], and the first sentence under it answers it on its own so it can be quoted. At least 3 of the 6 H2s are natural questions; the others state a finding. No generic labels ("Overview", "Key Trends", "Conclusion"). The full primary keyword appears in at most 2 H2s.
+
+LINK PLACEMENT MAP (mandatory, overrides any looser link placement above). Think of the article as a numbered sequence of blocks: every <p>, every <li> and the <blockquote> is one block (headings and the image are not blocks). RULE: a block that contains a link must be immediately preceded AND followed by a link-free block. Never put links in two consecutive blocks, including across an H2 boundary and including paragraph-to-bullet and bullet-to-bullet. One link per block (the blockquote holds exactly its one preferred-source link). Use this map:
+- Intro paragraph 1: Ken Research homepage branding link. Intro paragraph 2: no link.
+- H2 1, paragraph 1: Adjacent report #1. H2 1, paragraph 2: no link.
+- H2 2: its opening paragraph has no link; bullet 1 holds Government source #1; bullets 2 and 3 (and 4) have no link.
+- H2 3: paragraph 1 holds Government source #2; paragraph 2 has no link; the blockquote (with the preferred-source link) follows paragraph 2.
+- H2 4: paragraph 1 has no link; paragraph 2 holds Adjacent report #2; scenario bullet 1 has no link; scenario bullet 2 has no link; scenario bullet 3 holds Government source #3.
+- H2 5: paragraph 1 has no link; paragraph 2 holds Adjacent report #3.
+- Final H2: paragraph 1 has no link; paragraph 2 is the CTA alone and holds the Primary Report link.
+After writing, check the sequence block by block and move any link that touches another link.
+
+FINAL H2 AND CTA: the final H2 has exactly 2 paragraphs. Paragraph 1 is the strategic close (70 to 85 words, no link). Paragraph 2 contains ONLY the CTA sentence, with the Primary Report as the link: <a href="{{REPORT_URL}}">Consult <strong>Ken Research</strong></a> for a bespoke market intelligence deep-dive to uncover the blind spots your competitors have not yet identified. Do not place any analysis in the CTA paragraph and do not link the Primary Report anywhere else.
+
+HEADINGS: never use blueprint section names as heading prefixes (no "Surface Narrative:", "Underlying Data Reality:", "Why the Industry Misses It:" before the real heading). Write one natural heading per H2 of at most 12 words, as [entity + subtopic] + [question or insight], not a prefix plus a question. The market name or primary keyword may appear in at most 3 of the 6 H2s.
+
+HARD CAPS (enforce before returning): total FINAL ARTICLE never above 1,200 words; every paragraph at most 85 words (not 90); caveats and "this is not X" disclaimers appear once in the whole article, never repeated.
+
+FIGURE DISCIPLINE: each key figure has one home. The market size, forecast and CAGR are stated once. A repeated figure must add a new angle. State the scope or caveat of a statistic once, not repeatedly. No em dashes anywhere (en dashes only inside number or year ranges).
+
+SELF-CHECK before returning: every number is bold and every "Ken Research" is bold; no two link-bearing blocks touch; the CTA paragraph is link-only-to-Primary-Report; the gap metric is named and appears in the H1 or intro and in the close; the section order is followed; there is one original derived insight per H2; the CTA promise ("blind spots your competitors have not yet identified") is genuinely delivered by H2 3.
+
+OUTPUT FORMAT (mandatory) — return exactly the following sections, in this order, each under its own heading line exactly as written below. Do not add commentary before "SEO Title" or after the closing tag of the FINAL ARTICLE HTML.
+
+SEO Title
+A search-facing title, distinct from the article's own H1/headline. Must be unique, punchy, search-intent aligned. Do not include "Ken Research" in it.
+
+Meta Description
+A single-paragraph meta description (under 160 characters) summarizing the article for search results.
+
+Primary Search Intent
+One line naming the primary search intent this article satisfies.
+
+Primary Keyword
+The single primary target keyword.
+
+Secondary Semantic Topics
+A short list of secondary semantic topics/keywords covered.
+
+Suggested Snapshot Image Alt
+One descriptive alt-text line for the article's snapshot image.
+
+Key Snapshot Metrics for Image
+5-7 supported metrics, one per line, each in the exact format "Label: Value" (e.g. "Market Size 2025: USD 1.2 Billion", "CAGR 2025-2030: 8.4%", "Top Segment Share: Skincare 34%", "Key Player: PlayCore") — never freeform prose, never a citation chip (bare domain or "+N") as its own line.
+
+Key Qualitative Insights for Image 2
+Up to three optional lines feeding a second chart (rendered as bubbles/tiles, never bar/line/pie/donut) — omit any the report doesn't support, never fabricate: "Growth Drivers: phrase 1; phrase 2; phrase 3" (semicolon-separated, 3-4 short driver phrases, most important first), "Competitive Landscape: Name1 X%, Name2 Y%, Name3 Z%" (comma-separated, same companies/figures as any Key Player/Market Share data already given, do not re-derive different numbers), "Regional Landscape: Region1 X%, Region2 Y%, Region3 Z%" (comma-separated, 3-6 leading geographies by share).
+
+Internal Link Map
+For each Ken Research link used in the article: Anchor / Verified URL / Report publication date or year if available / Intended H2 section / Why relevant / Supporting contextual trend or claim if available. Include the Ken Research homepage branding link, the Primary Report as the final CTA, and 2-4 adjacent report links.
+
+External Source Map
+For each external (government/official) source used: Source or anchor / Official URL / Claim supported / Intended placement.
+
+FINAL ARTICLE
+ONE complete, clean HTML article — use <h1> for the title, <h2>/<h3> for subheadings, <p> for paragraphs, <ul>/<li> for lists, and <a href="..."> for every interlink. No markdown syntax anywhere inside the HTML (no #, **, -, etc.). Directly after the introduction (before the first <h2>) include exactly one header image placeholder as a bare tag: <img src="YOUR_IMAGE_URL_HERE" alt="[descriptive alt text naming the market, geography and key figures]"> with no figure, figcaption, width, height or loading attributes. No other image placeholder anywhere.
+
+HTML STRUCTURE: the FINAL ARTICLE must be a FLAT sequence of top-level tags only: <h1>, <h2>, <h3>, <p>, <ul>, <li>, <blockquote> and the one <img>, with <h1> first. Do NOT wrap the article or any part of it in <article>, <div>, <section> or any other container tag. Every heading and paragraph is a direct, unwrapped top-level element.
+
+BOLD RULES:
+- Every visible occurrence of "Ken Research" must be bold: <strong>Ken Research</strong>. When linked: <a href="https://www.kenresearch.com/"><strong>Ken Research</strong></a>.
+- NON-NEGOTIABLE: EVERY number in the article body (paragraphs, bullets and the blockquote) must be bold with <strong>, with no exceptions: market values, percentages, volumes, litres, counts, prices, ranges (for example <strong>7–9 litres per day</strong>), ratios, and years (for example <strong>2025</strong>, <strong>2026–2031</strong>). Include the unit with the number inside the same <strong> tag (for example <strong>USD 2,875 million</strong>, <strong>6.18%</strong>, <strong>3.75 million litres per day</strong>). The only places numbers are NOT bolded are: inside URLs and HTML attributes (including the img alt text), inside <h1>/<h2>/<h3> heading text, and list numbering in headings such as "1.". Before returning, scan every paragraph and bullet and bold any number you missed.
+- NON-NEGOTIABLE: EVERY visible "Ken Research" is <strong>Ken Research</strong>, including inside anchors, bullets and the blockquote and the CTA. Never plain text.
+
+LAYOUT VARIETY (mandatory):
+- At least ONE H2 section must contain a bullet list (<ul>) of 3 to 4 bullets (see the INDUSTRY BLIND SPOT BLUEPRINT for which H2s). Each bullet starts with a bold figure or metric, then what it means, then the implication for a B2B reader, and every bullet is a full sentence or two, never a 2-3 word fragment. The numbers shown in the bullets are not repeated in that section's paragraphs.
+- Exactly ONE different H2 section must end with a single <blockquote> containing one <p>: a bold strategic line of one sentence (12 to 25 words, a fresh insight, no invented quotation, no repeated figures) followed by one short call-to-action sentence whose only link is exactly https://www.google.com/preferences/source?q=https%3A%2F%2Fwww.kenresearch.com inviting the reader to add <strong>Ken Research</strong> as a preferred source on Google. Use the blockquote only once in the whole article, and do not place any other link or image inside it.
+- The bullet lists and the blockquote must be in different H2 sections, and none may be in the final H2.

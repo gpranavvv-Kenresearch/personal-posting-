@@ -13,6 +13,7 @@ import { postToFacebook } from '../browser/facebook/poster.js';
 import { loginToLinkedIn } from '../browser/linkedin/login.js';
 import { postToLinkedIn } from '../browser/linkedin/poster.js';
 import { postToLinkedInWithImage, postToLinkedInWithDocument } from '../browser/linkedin/imagePoster.js';
+import { resolveMediaPath } from '../utils/driveDownload.js';
 import path from 'node:path';
 import { postToCalisthenics } from '../browser/calisthenics/poster.js';
 import { postToSubstack } from '../browser/substack/poster.js';
@@ -853,15 +854,32 @@ async function loginXTool(accountHandle: string): Promise<any> {
 }
 
 async function postTweetTool(tweetText: string, handle: string, imagePath?: string): Promise<any> {
+  let cleanupMedia = () => {};
   try {
     if (!xPage) {
       return { error: 'Not logged in. Call login_x first.', success: false };
     }
 
-    const result = await postTweet(xPage, tweetText, handle, imagePath);
+    // Local path -> unchanged; Google Drive link -> downloaded to temp.
+    // A failed download degrades to a text-only post, like a missing local file.
+    let localImage = imagePath;
+    if (imagePath) {
+      try {
+        const media = await resolveMediaPath(imagePath);
+        localImage = media.path;
+        cleanupMedia = media.cleanup;
+      } catch (e: any) {
+        console.warn(`   ⚠️ ${e.message} — posting text only`);
+        localImage = undefined;
+      }
+    }
+
+    const result = await postTweet(xPage, tweetText, handle, localImage);
     return { success: true, tweetUrl: result.tweetUrl, tweetText };
   } catch (err: any) {
     return { error: err.message, success: false };
+  } finally {
+    cleanupMedia();
   }
   // Browser is intentionally left open here — closing it immediately on
   // every call (including failures) made it impossible to see what actually
@@ -964,10 +982,17 @@ const LI_DOCUMENT_EXTENSIONS = new Set(['.pdf', '.doc', '.docx', '.ppt', '.pptx'
 
 async function postLiImageTool(nickname: string, postText: string, imagePath: string, docTitle?: string): Promise<any> {
   const myPage = liPages.get(nickname);
+  let cleanupMedia = () => {};
   try {
     if (!myPage) {
       return { error: 'Not logged in. Call login_linkedin first.', success: false };
     }
+
+    // Local path -> unchanged; Google Drive link -> downloaded to temp (throws
+    // on failure so a row is never marked posted without its media).
+    const media = await resolveMediaPath(imagePath);
+    imagePath = media.path;
+    cleanupMedia = media.cleanup;
 
     // LinkedIn's "Photo" upload widget rejects PDFs outright ("File(s) not
     // supported", confirmed live 2026-09-22) — a document extension must go
@@ -980,6 +1005,7 @@ async function postLiImageTool(nickname: string, postText: string, imagePath: st
   } catch (err: any) {
     return { error: err.message, success: false };
   } finally {
+    cleanupMedia();
     if (myPage) {
       try {
         await myPage.context().close();

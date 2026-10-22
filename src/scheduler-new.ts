@@ -7,9 +7,9 @@
  *   3. All New Logic platforms are permanently assigned to exactly one of 3
  *      shared slot columns ("Blog Platform N"/"Blog URL N") and each runs on
  *      its OWN independent cron trigger — no group orchestration for these:
- *        Slot 1: Linkmate, Blogger, Coda, Medium, Velog
- *        Slot 2: Calisthenics, Notion, LinkedIn Pulse, Google Sites, PdfHost
- *        Slot 3: HackMD, WordPress, Dev.to, 4shared
+ *        Slot 1: Linkmate, Blogger, Coda, Medium, Velog, Mataroa
+ *        Slot 2: Calisthenics, Notion, LinkedIn Pulse, Google Sites, PdfHost, Tistory
+ *        Slot 3: HackMD, WordPress, Dev.to, 4shared, Telegraph, MediaFire, ArchiveOrg
  *      Whenever a platform's cron fires it independently scans New Logic for
  *      the next row where its own slot is still empty, posts, and writes
  *      there — skipping rows a sibling in the same slot already filled.
@@ -38,7 +38,7 @@
  */
 
 import cron from 'node-cron';
-import { DailySlot, cronExprFor, runSlotOnce, startCatchUpSweeper, startHeartbeat, seedIfOldDaemonRanToday } from './batchLedger.js';
+import { DailySlot, cronExprFor, runSlotOnce, waitForOtherSlots, slotConcurrencyDescription, startCatchUpSweeper, startHeartbeat, seedIfOldDaemonRanToday } from './batchLedger.js';
 import {
   runXBatch, runFbBatch, runLiBatch,
   runGroupBatch, GROUP_DEFS,
@@ -51,7 +51,8 @@ import {
   runRaindropBatch, runTumblrBatch, runTelegraphBatch,
   runMediumBatch, runVelogBatch, runGoogleSiteBatch,
   runFourSharedBatch, runReportDiscoveryBatch, runMataroaBatch,
-  runNoteBatch, runVcruBatch,
+  runNoteBatch, runVcruBatch, runInstagramBatch,
+  runMediaFireBatch, runArchiveOrgBatch, runTistoryBatch,
 } from './coordinator/masterCoordinator.js';
 import { runNightlyRssFeed } from './coordinator/rssFeeder.js';
 
@@ -98,16 +99,20 @@ export const DAILY_SLOTS: DailySlot[] = [
   { time: '11:00', label: 'Calisthenics 1/2',      run: () => runCalisthenicsNBatch(1) },
   { time: '11:05', label: 'PdfHost 1/3',           run: () => runPdfhostBatch(1) },
   { time: '11:10', label: 'Google Sites 1/3',      run: () => runGoogleSiteBatch(1) },
-  { time: '11:15', label: 'HackMD 1/2',            run: () => runHackmdBatch(1) },
+  { time: '11:15', label: 'HackMD 1/2',            run: () => runHackmdBatch(1), parallelOk: true }, // posts via the HackMD API (postToHackMDApi), no browser
   { time: '11:20', label: 'Telegraph 1/3',         run: () => runTelegraphBatch(1) },
-  { time: '11:30', label: 'LI Batch 1',            run: () => runLiBatch(undefined, 1) },
+  { time: '11:25', label: 'Instagram 1/2',         run: () => runInstagramBatch(1) },
+  { time: '11:30', label: 'LI Batch 1',           run: () => runLiBatch(undefined, 1) },
   { time: '11:35', label: 'Instapaper 1/3',        run: () => runInstapaperBatch(1) },
+  { time: '11:40', label: 'ArchiveOrg 1/2',        run: () => runArchiveOrgBatch(1) },
   { time: '11:45', label: 'Blogger 1/2',           run: () => runBloggerBatch(1) },
-  { time: '11:50', label: 'Mataroa 1/2',           run: () => runMataroaBatch(1) },
+  { time: '11:50', label: 'Mataroa 1/2',           run: () => runMataroaBatch(1), parallelOk: true }, // Mataroa API (postToMataroaApi), no browser
+  { time: '11:55', label: 'Tistory 1/2',          run: () => runTistoryBatch(1) },
   { time: '12:00', label: 'FB Batch 2',            run: () => runFbBatch(2) },
   { time: '12:05', label: 'Raindrop 1/3',          run: () => runRaindropBatch(1) },
   { time: '12:10', label: '4shared 1/2',           run: () => runFourSharedBatch(1) },
   { time: '12:15', label: 'X Batch 1',             run: () => runXBatch(1) },
+  { time: '12:20', label: 'MediaFire 1/2',         run: () => runMediaFireBatch(1) },
   { time: '12:30', label: 'Notion 1/2',            run: () => runNotionBatch(1) },
   { time: '12:35', label: 'Tumblr 1/2',            run: () => runTumblrBatch(1) },
   { time: '12:45', label: 'Dev.to 1/2',            run: () => runDevtoBatch(1) },
@@ -126,19 +131,23 @@ export const DAILY_SLOTS: DailySlot[] = [
   { time: '14:30', label: 'Calisthenics 2/2',      run: () => runCalisthenicsNBatch(2) },
   { time: '14:35', label: 'Raindrop 2/3',          run: () => runRaindropBatch(2) },
   { time: '14:45', label: 'X Batch 2',             run: () => runXBatch(2) },
-  { time: '14:50', label: 'Mataroa 2/2',           run: () => runMataroaBatch(2) },
-  { time: '15:00', label: 'HackMD 2/2',            run: () => runHackmdBatch(2) },
+  { time: '14:50', label: 'Mataroa 2/2',           run: () => runMataroaBatch(2), parallelOk: true },
+  { time: '15:00', label: 'HackMD 2/2',            run: () => runHackmdBatch(2), parallelOk: true },
   { time: '15:05', label: 'Tumblr 2/2',            run: () => runTumblrBatch(2) },
-  { time: '15:15', label: 'Group4',                run: runGroup('Group4') },
-  { time: '15:30', label: 'FB Batch 4',            run: () => runFbBatch(4) },
+  { time: '15:10', label: 'ArchiveOrg 2/2',        run: () => runArchiveOrgBatch(2) },
+  { time: '15:15', label: 'Group4',                run: runGroup('Group4'), parallelOk: true }, // GROUP_DEFS platforms are empty: only claims sheet rows
+  { time: '15:20', label: 'Instagram 2/2',         run: () => runInstagramBatch(2) },
+  { time: '15:25', label: 'Tistory 2/2',          run: () => runTistoryBatch(2) },
+  { time: '15:30', label: 'FB Batch 4',           run: () => runFbBatch(4) },
   { time: '15:35', label: 'Pearltrees 3/3',        run: () => runPearltreesBatch(3) },
-  { time: '15:45', label: 'Group4b',               run: runGroup('Group4b') },
+  { time: '15:45', label: 'Group4b',               run: runGroup('Group4b'), parallelOk: true },
   { time: '15:50', label: 'Telegraph 3/3',         run: () => runTelegraphBatch(3) },
   { time: '16:00', label: 'Blogger 2/2',           run: () => runBloggerBatch(2) },
   { time: '16:05', label: 'PdfHost 3/3',           run: () => runPdfhostBatch(3) },
   { time: '16:10', label: 'Google Sites 3/3',      run: () => runGoogleSiteBatch(3) },
   { time: '16:15', label: 'Notion 2/2',            run: () => runNotionBatch(2) },
   { time: '16:20', label: '4shared 2/2',           run: () => runFourSharedBatch(2) },
+  { time: '16:25', label: 'MediaFire 2/2',         run: () => runMediaFireBatch(2) },
   { time: '16:30', label: 'Dev.to 2/2',            run: () => runDevtoBatch(2) },
   { time: '16:35', label: 'Instapaper 3/3',        run: () => runInstapaperBatch(3) },
   { time: '16:45', label: 'LI Batch 3',            run: () => runLiBatch(undefined, 3) },
@@ -149,7 +158,7 @@ export const DAILY_SLOTS: DailySlot[] = [
   { time: '17:30', label: 'Calisthenics 3/3',      run: () => runCalisthenicsNBatch(3) },
   { time: '17:45', label: 'Linkmate 3/3',          run: () => runLinkmateBatch(3) },
   { time: '17:50', label: 'Note 2/2',              run: () => runNoteBatch(2) },
-  { time: '18:20', label: 'Daily Posting Summary', run: runDailyPostingSummary },
+  { time: '18:20', label: 'Daily Posting Summary', run: async () => { await waitForOtherSlots(DAILY_SLOTS, 'Daily Posting Summary'); await runDailyPostingSummary(); }, noWatchdog: true },
 ];
 
 export async function startCoordinatorDaemon(): Promise<void> {
@@ -192,67 +201,21 @@ export async function startCoordinatorDaemon(): Promise<void> {
   // ── Sunday Examination: Move failed posts to end of sheet ─────────────────
   cron.schedule('0 10 * * 0', wrap('Sunday Failed Posts Examination', runSundayExamination), { timezone: tz });
 
-  // ── Print schedule ────────────────────────────────────────────────────────
-  console.log('Coordinator Scheduler Started — New Logic 3-slot independent posting, 10:30–18:00 IST\n');
-  console.log('  Time  │ Batch');
-  console.log('  ──────┼─────────────────────────────────────────────────────');
-  console.log('  10:30 │ FB-1');
-  console.log('  10:45 │ Linkmate        (1/2, slot 1)');
-  console.log('  11:00 │ Calisthenics    (1/2, slot 2)');
-  console.log('  11:15 │ HackMD          (1/2, slot 3)');
-  console.log('  11:30 │ LI-1            [PROTECTED → next at 11:45]');
-  console.log('  11:45 │ Blogger         (1/2, slot 1)');
-  console.log('  12:00 │ FB-2');
-  console.log('  12:15 │ X-1');
-  console.log('  12:30 │ Notion          (1/2, slot 2)');
-  console.log('  12:45 │ Dev.to          (1/2, slot 3)');
-  console.log('  13:00 │ Coda            (1/1, slot 1)');
-  console.log('  13:15 │ LinkedIn Pulse  (1/1, slot 2)');
-  console.log('  13:30 │ WordPress       (1/1, slot 3)');
-  console.log('  13:45 │ FB-3');
-  console.log('  14:00 │ LI-2            [PROTECTED → next at 14:15]');
-  console.log('  14:15 │ Linkmate        (2/2, slot 1)');
-  console.log('  14:30 │ Calisthenics    (2/2, slot 2)');
-  console.log('  14:45 │ X-2');
-  console.log('  15:00 │ HackMD          (2/2, slot 3)');
-  console.log('  15:15 │ Group4 [PROTECTED → next at 15:30] — claims rows/assigns New Name only, no posting');
-  console.log('  15:30 │ FB-4');
-  console.log('  15:45 │ Group4b — claims rows/assigns New Name only, no posting');
-  console.log('  16:00 │ Blogger         (2/2, slot 1)');
-  console.log('  16:15 │ Notion          (2/2, slot 2)');
-  console.log('  16:30 │ Dev.to          (2/2, slot 3)');
-  console.log('  16:45 │ LI-3            [PROTECTED → next at 17:00]');
-  console.log('  17:00 │ FB-5');
-  console.log('  17:05 │ Raindrop        (3/3)');
-  console.log('  17:15 │ WordPress       (2/2, slot 3)');
-  console.log('  17:20 │ X-3');
-  console.log('  17:30 │ Calisthenics    (3/3, slot 2)');
-  console.log('  17:45 │ Linkmate        (3/3, slot 1)');
-  console.log('  18:20 │ Daily Posting Summary (report + Algo Reports!F write)');
-  console.log('  ──────┼─────────────────────────────────────────────────────');
-  console.log('  New SBM/PPT-PDF platforms (:05/:35 offsets, interleaved with the grid above):');
-  console.log('  10:35 Pearltrees 1/3 │ 11:05 PdfHost 1/3 │ 11:20 Telegraph 1/3 │ 11:35 Instapaper 1/3 │ 12:05 Raindrop 1/3 │ 12:35 Tumblr 1/2');
-  console.log('  13:05 Pearltrees 2/3 │ 13:35 PdfHost 2/3 │ 13:50 Telegraph 2/3 │ 14:05 Instapaper 2/3 │ 14:35 Raindrop 2/3 │ 15:05 Tumblr 2/2');
-  console.log('  15:35 Pearltrees 3/3 │ 15:50 Telegraph 3/3 │ 16:05 PdfHost 3/3 │ 16:35 Instapaper 3/3 │ 17:05 Raindrop 3/3');
-  console.log('  ──────┼─────────────────────────────────────────────────────');
-  console.log('  Medium/Velog (slot 1), Google Sites/PdfHost (slot 2), 4shared (slot 3) — :10/:20/:25/:40/:50 offsets:');
-  console.log('  10:20 Medium 1/1      │ 10:40 Velog 1/2       │ 11:10 Google Sites 1/3');
-  console.log('  12:10 4shared 1/2     │ 13:20 Google Sites 2/3 │ 14:20 Velog 2/2');
-  console.log('  16:10 Google Sites 3/3 │ 16:20 4shared 2/2');
-  console.log('  ──────┼─────────────────────────────────────────────────────');
-  console.log('  Slot 1: Linkmate, Blogger, Coda, Medium, Velog');
-  console.log('  Slot 2: Calisthenics, Notion, LinkedIn Pulse, Google Sites, PdfHost');
-  console.log('  Slot 3: HackMD, WordPress, Dev.to, 4shared');
-  console.log('  Each platform independently claims the next "New Logic" row where its own slot is still empty.\n');
-
-  const now = new Date();
-  const istMin = parseInt(now.toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', hour: 'numeric', minute: 'numeric', hour12: false }).replace(':', '')) || 0;
-  // window: 10:30 (1030) → 18:00 (1800)
-  if (istMin >= 1030 && istMin <= 1800) {
-    console.log(`Now: ${nowIst()} — posting window OPEN`);
-  } else {
-    console.log(`Now: ${nowIst()} — posting window CLOSED (opens 10:30 IST)`);
+  // ── Startup banner (kept short — full slot list lives in DAILY_SLOTS / `npm run ledger`) ──
+  const istHm = new Date().toLocaleTimeString('en-GB', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit', hour12: false });
+  const next = DAILY_SLOTS.find(s => s.time > istHm);
+  const first = DAILY_SLOTS[0], last = DAILY_SLOTS[DAILY_SLOTS.length - 1];
+  console.log(`Scheduler started — ${DAILY_SLOTS.length} slots/day, ${first.time}–${last.time} IST`);
+  console.log(`  ${slotConcurrencyDescription()}`);
+  // One line per hour: "10h │ 10:20 Medium 1/1 · 10:30 FB Batch 1 · ..."
+  const byHour = new Map<string, string[]>();
+  for (const sl of DAILY_SLOTS) {
+    const h = sl.time.slice(0, 2);
+    if (!byHour.has(h)) byHour.set(h, []);
+    byHour.get(h)!.push(`${sl.time} ${sl.label}`);
   }
+  for (const [h, items] of byHour) console.log(`  ${h}h │ ${items.join(' · ')}`);
+  console.log(`Now ${istHm} IST — next: ${next ? `${next.time} ${next.label}` : `tomorrow ${first.time} ${first.label}`}`);
 }
 
 export async function runCoordinatorOnce(): Promise<void> {

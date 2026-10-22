@@ -5,6 +5,7 @@
 import { Page } from 'playwright';
 import { loginCalisthenics, closeCaliBrowser } from './login.js';
 import { injectUTM, UTM_PARAMS } from '../../utils/utm.js';
+import { openCalisthenicsArticleEditor } from '../mnco.js';
 
 export interface CalisthenicsPostParams {
   title: string;
@@ -15,31 +16,12 @@ export interface CalisthenicsPostParams {
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
 
 async function attemptPost(page: Page, params: CalisthenicsPostParams): Promise<string> {
-  // ── Step 1: Navigate to home and wait for Create button ───────────────────
-  console.log('  1️⃣ Navigating to home...');
-  await page.goto('https://calisthenics.mn.co/', { waitUntil: 'domcontentloaded', timeout: 30000 });
-  await page.waitForSelector('a[title="Create"]', { timeout: 30000 });
-
-  console.log('  2️⃣ Clicking Create...');
-  await page.click('a[title="Create"]');
-  await sleep(800);
-
-  // ── Step 2: Select space ───────────────────────────────────────────────────
-  console.log('  3️⃣ Selecting space...');
-  const spaceItem = await page.waitForSelector('span.text-color-title-link.space-name.result-item', { timeout: 10000 }).catch(() => null);
-  if (spaceItem) {
-    await spaceItem.click();
-    await sleep(800);
-  } else {
-    console.warn('   ⚠️ Space item not found — proceeding');
-  }
-
-  // ── Step 3: Click Article ──────────────────────────────────────────────────
-  console.log('  4️⃣ Selecting Article...');
-  await page.waitForSelector('a[title="Article"]', { timeout: 15000 });
-  await page.click('a[title="Article"]');
-  // Wait for the article editor to fully load (title + body editors must appear)
-  await page.waitForSelector('p[data-placeholder="Title"]', { timeout: 30000 });
+  // ── Steps 1-3: open the article composer directly ─────────────────────────
+  // The old a[title="Create"] button is gone (2026-10-05). Create menu is now
+  // button[data-id="global-creation-menu-button"] -> (space popup) -> "Article" link for
+  // space 9350032 -> title field; falls back to /posts/new — see browser/mnco.ts.
+  console.log('  1️⃣ Opening the article composer via the Create menu...');
+  await openCalisthenicsArticleEditor(page);
 
   // ── Step 4: Fill title ─────────────────────────────────────────────────────
   console.log('  5️⃣ Filling title...');
