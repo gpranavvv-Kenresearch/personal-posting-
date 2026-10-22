@@ -46,12 +46,7 @@ src/
     contentAgentNew.ts        Content generation (11 generator functions)
     seoAgentNew.ts            SEO analysis (SerpAPI/Tavily, P1/P2/P3 ranking)
     xAgentNew.ts              X posting agent
-    fbBatchAgentNew.ts        Facebook batch (15 accounts)
-    liBatchAgentNew.ts        LinkedIn batch (15 accounts)
-    sanityAgent.ts            Pre-post validation (14 checks)
-    reportDataAgent.ts        Ken Research report data scraper
     mediumBatchAgentNew.ts    Medium batch agent
-    substackBatchAgentNew.ts  Substack batch agent
     guffizBatchAgentNew.ts    Guffiz batch agent
     hackmdBatchAgentNew.ts    HackMD batch agent
     instagramBatchAgentNew.ts Instagram batch agent
@@ -75,12 +70,10 @@ src/
     youtube/                  grokVideo.ts + uploader.ts
     stagehand.ts              humanDelay() utility only
     resilientBrowser.ts       Error classification + retry
-    popupGuard.ts             Popup detection/suppression
 
   config/
     accounts.ts               X account CRUD
     accountTracker.ts         Daily posting limits per account
-    openRouterClient.ts       OpenRouter API (15-key rotation)
     serpApiClient.ts           SERP lookup (3 providers, 30+ keys)
     tavilyClient.ts           Tavily web search (10 keys)
     settings.ts               Global config
