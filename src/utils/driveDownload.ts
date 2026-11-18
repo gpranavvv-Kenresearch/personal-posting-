@@ -17,7 +17,9 @@ export interface ResolvedMedia {
   cleanup: () => void;
 }
 
-const DRIVE_HOST = /^https?:\/\/(drive|docs)\.google\.com\//i;
+// drive/docs share links AND the googleusercontent image-host form the sheet uses
+// (https://lh3.googleusercontent.com/d/<fileId>, also drive.usercontent.google.com).
+const DRIVE_HOST = /^https?:\/\/((drive|docs)\.google\.com|drive\.usercontent\.google\.com|lh\d*\.googleusercontent\.com)\//i;
 
 export function isDriveUrl(value: string): boolean {
   return DRIVE_HOST.test(value.trim());
@@ -43,7 +45,12 @@ function getDriveClient() {
 
 export async function resolveMediaPath(value: string): Promise<ResolvedMedia> {
   const raw = (value ?? '').trim();
-  if (!raw || !isDriveUrl(raw)) return { path: raw, cleanup: () => {} };
+  if (!raw) return { path: raw, cleanup: () => {} };
+  // Any other http(s) URL can never be a local file — fail clearly instead of ENOENT downstream.
+  if (!isDriveUrl(raw)) {
+    if (/^https?:\/\//i.test(raw)) throw new Error(`Unsupported image URL (not a Google Drive link): ${raw}`);
+    return { path: raw, cleanup: () => {} };
+  }
 
   const fileId = parseDriveFileId(raw);
   if (!fileId) throw new Error(`Could not read a file ID from Drive link: ${raw}`);

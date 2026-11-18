@@ -1595,9 +1595,11 @@ async function loginNotionTool(nickname: string): Promise<any> {
     // minimized:true always, regardless of headless — a HEADLESS=false
     // debug run should still start minimized in the taskbar, not pop up
     // and steal focus (poster.ts no longer needs to un-minimize it either).
+    // Notion always runs with a real (headed) window, regardless of HEADLESS -- the user wants to watch it
+    // while it posts (2026-10-26). Still starts minimized so it does not steal focus from other batches.
     notionPage = await loginToNotion({
       nickname,
-      headless: process.env.HEADLESS !== 'false',
+      headless: false,
       minimized: true,
     });
     notionNickname = nickname;

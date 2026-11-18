@@ -270,6 +270,22 @@ export async function sendStep(opts: SendStepOptions = {}): Promise<SendStepSumm
   return summary;
 }
 
+/**
+ * Cron entry point: sends to up to `dailyLimit` leads in total (default 100 per run, one run per day),
+ * spread across approved rows. Uses sendStep one row at a time with the remaining budget so the total
+ * can never exceed the daily cap. Same safety gates as sendStep: only rows with Approved = yes, and
+ * nothing is sent unless NEWSLETTER_LIVE=1 (otherwise a dry run).
+ */
+export async function runNewsletterDailySend(dailyLimit: number = DEFAULT_RECIPIENT_LIMIT): Promise<void> {
+  let remaining = dailyLimit;
+  for (let i = 0; i < 20 && remaining > 0; i++) {
+    const s = await sendStep({ rowLimit: 1, recipientLimit: remaining });
+    remaining -= s.sent;
+    if (s.sent === 0) break; // dry run, nothing approved, row blocked, or Outlook throttling
+  }
+  console.log(`   [newsletter:campaign] Daily send finished: ${dailyLimit - remaining}/${dailyLimit} emails.`);
+}
+
 export async function runNewsletterCampaignBatch(): Promise<{ generate: GenerateStepSummary; send: SendStepSummary }> {
   const generate = await generateStep();
   const send = await sendStep();

@@ -34,6 +34,7 @@
     "newsletter:batch:build": "node --import=tsx scripts/newsletter-daily-batch.ts",
     "newsletter:send:drafts": "node --import=tsx scripts/newsletter-send-drafts.ts",
     "generate:daily": "node --import=tsx scripts/daily-generate.ts",
+    "newsletter:all": "node --import=tsx scripts/newsletter-daily-batch.ts && node --import=tsx scripts/newsletter-generate-100.ts",
     "newsletter:generate:100":"node --import=tsx scripts/newsletter-daily-batch.ts && node --import=tsx scripts/newsletter-generate-100.ts",
     "newsletter:campaign:generate":"node --import=tsx -e \"import('./src/newsletter-outlook/runNewsletterCampaignBatch.ts').then(m=>m.generateStep())\"",
     "newsletter:campaign:send": "node --import=tsx -e \"import('./src/newsletter-outlook/runNewsletterCampaignBatch.ts').then(m=>m.sendStep())\"",

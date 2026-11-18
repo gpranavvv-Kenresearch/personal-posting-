@@ -269,6 +269,41 @@ async function clickByExactText(page: Page, text: string): Promise<boolean> {
 // known to A/B-test this UI (confirmed multiple times already in this same
 // flow for "More"/"Document"/"Done"), so this can legitimately fail — the
 // data-urn DOM scan remains as a fallback wherever this is called.
+// First ~50 letters/digits of the post, used to pick OUR post's card in the feed instead of blindly taking the
+// first card (which can be a pinned/featured post or someone else's activity). Empty = no text to match on.
+const postNeedle = (text: string): string => text.toLowerCase().replace(/[^a-z0-9]+/g, '').slice(0, 50);
+
+// Reads the new post's link from the page AS IT IS after "Post" -- no goto, no reload, no new page. Just waits
+// and re-reads a few times (the new post can take a moment to render). Returns '' if it never shows up.
+async function readPostUrlWithoutNavigating(page: Page, postText: string): Promise<string> {
+  const needle = postNeedle(postText);
+  for (const waitMs of [2000, 3000, 3000, 4000, 5000]) {
+    if (page.isClosed()) return '';
+    await page.waitForTimeout(waitMs).catch(() => {});
+    await page.evaluate(() => window.scrollTo(0, 0)).catch(() => {});
+    const url = await page.evaluate((n) => {
+      const cards: Element[] = [];
+      const stack: (Document | Element | ShadowRoot)[] = [document];
+      while (stack.length) {
+        const r = stack.pop()!;
+        r.querySelectorAll('[data-urn^="urn:li:activity:"]').forEach((el) => cards.push(el));
+        r.querySelectorAll('*').forEach((el) => {
+          if ((el as HTMLElement).shadowRoot) stack.push((el as HTMLElement).shadowRoot!);
+        });
+      }
+      // prefer the card whose text starts like OUR post; fall back to the first card
+      const mine = n ? cards.find((c) => ((c as HTMLElement).innerText || '').toLowerCase().replace(/[^a-z0-9]+/g, '').includes(n)) : undefined;
+      const urn = (mine ?? cards[0])?.getAttribute('data-urn');
+      if (urn) return `https://www.linkedin.com/feed/update/${urn}/`;
+      const candidates = Array.from(document.querySelectorAll('a[href*="/feed/update/"], a[href*="/posts/"]'));
+      const el = candidates[0];
+      return el ? (el as HTMLAnchorElement).href : '';
+    }, needle).catch(() => '');
+    if (url) return url;
+  }
+  return '';
+}
+
 async function fetchPostUrlViaCopyLink(page: Page): Promise<string> {
   const sendResult = await clickSendOnNewestPost(page).catch((err) => ({ clicked: false, reason: `threw: ${err?.message ?? err}` }));
   console.log(`   ...Copy-link step: "Send" click ${sendResult.clicked ? 'succeeded' : `FAILED (${sendResult.reason})`}`);
@@ -712,50 +747,11 @@ export async function postToLinkedInWithDocument(
   }
   if (!composerGone) console.warn('   ⚠️  The composer still looked open after 30s -- reading the feed for the post link anyway');
 
-  // The Post click can leave the tab on linkedin.com/sharing/compose, which has no feed content, or
-  // can close the page. Make sure there is a live page on the feed before reading the link.
-  try {
-    if (page.isClosed()) {
-      console.warn('   ⚠️  The page was closed after Post -- opening a fresh page in the same browser context');
-      page = await page.context().newPage();
-      await page.goto('https://www.linkedin.com/feed/', { waitUntil: 'domcontentloaded' });
-      await safeWait(page, 5000);
-    } else if (!/linkedin\.com\/feed/.test(page.url())) {
-      await page.goto('https://www.linkedin.com/feed/', { waitUntil: 'domcontentloaded' });
-      await safeWait(page, 5000);
-    }
-  } catch (err: any) {
-    console.warn(`   ⚠️  Could not get back to the feed to read the post link (${String(err?.message ?? err).split('\n')[0]})`);
-  }
-
-  await page.evaluate(() => window.scrollTo(0, 0)).catch(() => {});
-  await safeWait(page, 2000);
-
-  let postUrl = '';
-  try {
-    // Newest feed post card first (its data-urn is the real activity urn), then the same anchor scan
-    // the text-post flow uses.
-    postUrl = await page.evaluate(() => {
-      const cards: Element[] = [];
-      const stack: (Document | Element | ShadowRoot)[] = [document];
-      while (stack.length) {
-        const r = stack.pop()!;
-        r.querySelectorAll('[data-urn^="urn:li:activity:"]').forEach((el) => cards.push(el));
-        r.querySelectorAll('*').forEach((el) => {
-          if ((el as HTMLElement).shadowRoot) stack.push((el as HTMLElement).shadowRoot!);
-        });
-      }
-      const urn = cards[0]?.getAttribute('data-urn');
-      if (urn) return `https://www.linkedin.com/feed/update/${urn}/`;
-      const candidates = Array.from(document.querySelectorAll('a[href*="/feed/update/"], a[href*="/posts/"]'));
-      const el = candidates[0];
-      return el ? (el as HTMLAnchorElement).href : '';
-    });
-    if (postUrl) console.log(`   ✅ Post URL: ${postUrl}`);
-    else console.warn('   ⚠️  Could not find post URL in feed DOM');
-  } catch (err: any) {
-    console.warn(`   ⚠️  Could not retrieve post URL: ${err.message}`);
-  }
+  // No goto / reload / new page after Post: wait on whatever page LinkedIn leaves us on and just read the link.
+  console.log('   Reading the post link from the current page (no navigation)...');
+  let postUrl = await readPostUrlWithoutNavigating(page, cleanPostText);
+  if (postUrl) console.log(`   ✅ Post URL: ${postUrl}`);
+  else console.warn('   ⚠️  Could not find post URL on the page (post is submitted; returning an empty URL)');
 
   return {
     success: true,
@@ -912,72 +908,33 @@ export async function postToLinkedInWithImage(
     console.warn('   ⚠️  Could not find a "Post" button to click — continuing anyway');
   }
 
-  console.log(`   Waiting 7.5s... [${new Date().toISOString()}]`);
-  await page.waitForTimeout(7500);
-  console.log(`   ...7.5s wait done [${new Date().toISOString()}]`);
-
-  // ── Pull the post URL ────────────────────────────────────────────────────
-  // Same fix as postToLinkedInWithDocument above: `a[href*="/feed/update/"]`
-  // matches unrelated sidebar/promoted links too, so build the permalink
-  // from the real feed post card's data-urn instead.
-  const fetchPostUrlFromDom = async (): Promise<string> => {
-    await page.evaluate(() => window.scrollTo(0, 0));
-    return page.evaluate(() => {
-      const cards: Element[] = [];
-      const stack: (Document | Element | ShadowRoot)[] = [document];
-      while (stack.length) {
-        const r = stack.pop()!;
-        r.querySelectorAll('[data-urn^="urn:li:activity:"]').forEach((el) => cards.push(el));
-        r.querySelectorAll('*').forEach((el) => {
-          if ((el as HTMLElement).shadowRoot) stack.push((el as HTMLElement).shadowRoot!);
-        });
-      }
-      const card = cards[0];
-      const urn = card?.getAttribute('data-urn');
-      return urn ? `https://www.linkedin.com/feed/update/${urn}/` : '';
-    }).catch(() => '');
-  };
-
-  // Same fix as postToLinkedInWithDocument above: neither the Send button
-  // nor a data-urn scan can find anything on a page with no feed content,
-  // so navigate to the account's own activity feed (proven live to
-  // reliably show the just-created post at the top) before trying either.
-  console.log('   Navigating to the account\'s own activity feed to find the new post...');
-  await page.goto('https://www.linkedin.com/in/me/recent-activity/all/', { waitUntil: 'domcontentloaded' });
-  await page.waitForTimeout(6000);
-
-  // Primary: same "Send" -> "Copy link to post" -> clipboard approach as
-  // postToLinkedInWithDocument, falling back to the data-urn DOM scan.
-  console.log('   Trying "Send" -> "Copy link to post" to get the exact post URL...');
-  let postUrl = await fetchPostUrlViaCopyLink(page);
-  if (postUrl) console.log(`   ✅ Got post URL via Copy link: ${postUrl}`);
-
-  // Same fix as postToLinkedInWithDocument: never re-click "Post" here to
-  // chase a slow-to-render URL — that risks firing a second real post for
-  // content that already went through. Only ever poll for the URL.
-  if (!postUrl) {
-    console.log('   Falling back to scanning the DOM for the post card...');
-    const postUrlCheckpointsSec = [3, 6, 10, 15, 22];
-    let urlElapsedSec = 0;
-    for (const checkpointSec of postUrlCheckpointsSec) {
-      await page.waitForTimeout((checkpointSec - urlElapsedSec) * 1000);
-      urlElapsedSec = checkpointSec;
-      postUrl = await fetchPostUrlFromDom();
-      console.log(`   ...checking post URL at ${checkpointSec}s: ${postUrl ? 'found' : 'not yet'}`);
-      if (postUrl) break;
-    }
+  // Everything from the Post click on mirrors postToLinkedInWithDocument (and the text flow), which work live:
+  // confirm the composer closed, stay on the page LinkedIn leaves us on (no trip to the activity feed, which
+  // showed "Nothing to see for now"), scroll to the top and read the post link from the feed DOM. If no link is
+  // found the post is still reported with an empty URL instead of throwing for a post that is already live.
+  console.log('   Waiting for the composer to close (post submitted)...');
+  const composerCloseDeadline = Date.now() + 30_000;
+  let composerGone = false;
+  while (Date.now() < composerCloseDeadline) {
+    if (page.isClosed()) { composerGone = true; break; }
+    const stillOpen = await findComposerTextbox(page).catch(() => null);
+    if (!stillOpen) { composerGone = true; break; }
+    await safeWait(page, 500);
   }
-  if (postUrl) {
-    console.log(`   ✅ Post URL: ${postUrl}`);
-  } else {
-    const imgDebugDir = path.resolve('logs', 'li-document-debug');
-    fs.mkdirSync(imgDebugDir, { recursive: true });
-    const imgDebugStamp = new Date().toISOString().replace(/[:.]/g, '-');
-    await page.screenshot({ path: path.join(imgDebugDir, `${imgDebugStamp}-posturl-not-confirmed.png`), fullPage: false }).catch(() => {});
-    const imgPostUrlHtml = await page.content().catch(() => '');
-    fs.writeFileSync(path.join(imgDebugDir, `${imgDebugStamp}-posturl-not-confirmed.html`), imgPostUrlHtml, 'utf8');
-    console.warn(`   ⚠️  Dumped ${imgDebugDir}\\${imgDebugStamp}-posturl-not-confirmed.*`);
-    throw new Error('LinkedIn image post: could not confirm a post URL after clicking Post -- treating as failed rather than reporting a false success. Check the account feed manually before retrying, in case the post actually went through.');
+  if (!composerGone) console.warn('   ⚠️  The composer still looked open after 30s -- reading the feed for the post link anyway');
+
+  // No goto / reload / new page after Post: wait on whatever page LinkedIn leaves us on and just read the link.
+  console.log('   Reading the post link from the current page (no navigation)...');
+  const postUrl = await readPostUrlWithoutNavigating(page, cleanPostText);
+  if (postUrl) console.log(`   ✅ Post URL: ${postUrl}`);
+  else console.warn('   ⚠️  Could not find post URL on the page');
+
+  if (!postUrl) {
+    if (!clicked) {
+      // The Post button was never clicked, so nothing was published -- a real failure, not an unconfirmed URL.
+      throw new Error('LinkedIn image post: could not find a "Post" button to click and no post URL was found -- nothing was published.');
+    }
+    console.warn('   ⚠️  LinkedIn image post: post was submitted but its URL could not be confirmed -- returning an EMPTY url (NOT retrying, to avoid a duplicate). Check the account feed for it.');
   }
 
   return {

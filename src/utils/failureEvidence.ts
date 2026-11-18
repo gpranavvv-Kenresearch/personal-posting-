@@ -16,9 +16,8 @@
 import fs from 'fs';
 import path from 'path';
 import { chromium, type BrowserContext, type Page } from 'playwright';
-import { istDate, istTime, redact, type IncidentEvidence } from './guardianLog.js';
+import { evidenceDayDir, guardianRoot, istTime, redact, type IncidentEvidence } from './guardianLog.js';
 
-const EVIDENCE_ROOT = path.resolve('logs/failure-evidence');
 const KEEP_DAYS = 7;
 const CAPTURE_BUDGET_MS = 8000;
 
@@ -84,20 +83,26 @@ function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
   });
 }
 
+/** Deletes only the evidence/ subfolder of day folders older than KEEP_DAYS; daily logs are kept. */
 function pruneOldEvidence(): void {
   if (pruned) return;
   pruned = true;
   try {
+    const root = guardianRoot();
     const cutoff = Date.now() - KEEP_DAYS * 86400 * 1000;
-    for (const d of fs.readdirSync(EVIDENCE_ROOT)) {
-      const p = path.join(EVIDENCE_ROOT, d);
-      if (/^\d{4}-\d{2}-\d{2}$/.test(d) && fs.statSync(p).mtimeMs < cutoff) fs.rmSync(p, { recursive: true, force: true });
+    for (const d of fs.readdirSync(root)) {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) continue;
+      const ev = path.join(root, d, 'evidence');
+      if (fs.existsSync(ev) && fs.statSync(ev).mtimeMs < cutoff) fs.rmSync(ev, { recursive: true, force: true });
     }
   } catch { /* nothing to prune */ }
 }
 
+/** Evidence paths are stored relative to the Guardian folder's parent-independent root when possible, else absolute. */
 function rel(p: string): string {
-  return path.relative(process.cwd(), p).split(path.sep).join('/');
+  const abs = path.resolve(p);
+  const r = path.relative(process.cwd(), abs);
+  return (r.startsWith('..') || path.isAbsolute(r) ? abs : r).split(path.sep).join('/');
 }
 
 async function pageDetails(page: Page): Promise<Record<string, unknown>> {
@@ -145,7 +150,7 @@ export async function captureFailureEvidence(p: {
     const page = pages[pages.length - 1];
     if (!page) { evidence.note = 'browser context open but no live page'; return evidence; }
 
-    const dir = path.join(EVIDENCE_ROOT, istDate());
+    const dir = evidenceDayDir();
     fs.mkdirSync(dir, { recursive: true });
     const safe = (s: string) => s.replace(/[^a-z0-9_-]/gi, '_').slice(0, 30);
     const base = `${safe(p.platform)}-${safe(p.account || 'na')}-r${p.rowIndex ?? 'x'}-${istTime().replace(/:/g, '')}`;

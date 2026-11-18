@@ -157,4 +157,4 @@ async function main() {
   }
 }
 
-if (process.argv[1]?.includes('reddit/login')) main();
+if (process.argv[1]?.includes('reddit/login') || process.argv[1]?.includes('reddit\\login')) main();

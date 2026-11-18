@@ -223,5 +223,5 @@ async function main() {
   }
 }
 
-if (process.argv[1]?.includes('patreon/login')) main();
+if (process.argv[1]?.includes('patreon/login') || process.argv[1]?.includes('patreon\\login')) main();
 

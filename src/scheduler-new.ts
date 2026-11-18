@@ -55,6 +55,7 @@ import {
   runMediaFireBatch, runArchiveOrgBatch, runTistoryBatch,
 } from './coordinator/masterCoordinator.js';
 import { runNightlyRssFeed } from './coordinator/rssFeeder.js';
+import { runNewsletterLogSend } from './newsletter-outlook/runLogDraftSend.js';
 
 function runGroup(name: string) {
   const def = GROUP_DEFS[name];
@@ -89,14 +90,16 @@ function wrap(label: string, fn: () => Promise<void>) {
 // Grid: :00/:15/:30/:45 = FB/LI/X/New-Logic slots; :05/:35 = SBM/PDF;
 // :10/:20 = Medium/Velog/Google Sites/4shared. LI slots are protected windows.
 export const DAILY_SLOTS: DailySlot[] = [
-  { time: '10:20', label: 'Medium 1/1',            run: () => runMediumBatch(1) },
+  // FIRST of the day: the newsletter's daily target (100 emails to Approved campaign rows) goes out before any posting batch. Outlook/Graph API, no browser. Sends only if NEWSLETTER_LIVE=1. Earliest time so the catch-up sweeper also runs it first after a late start.
+  { time: '10:30', label: 'Medium 1/1',           run: () => runMediumBatch(1) },
   { time: '10:30', label: 'FB Batch 1',            run: () => runFbBatch(1) },
   { time: '10:35', label: 'Pearltrees 1/3',        run: () => runPearltreesBatch(1) },
   { time: '10:40', label: 'Velog 1/2',             run: () => runVelogBatch(1) },
   { time: '10:45', label: 'Linkmate 1/2',          run: () => runLinkmateBatch(1) },
   { time: '10:50', label: 'Note 1/2',              run: () => runNoteBatch(1) },
   // { time: '10:55', label: 'Vcru 1/1',              run: () => runVcruBatch(1) }, // TODO: enable once real vc.ru login/post selectors are in and login_vcru/post_vcru have been manually verified
-  { time: '11:00', label: 'Calisthenics 1/2',      run: () => runCalisthenicsNBatch(1) },
+  { time: '10:55', label: 'Newsletter 1/1',        run: () => runNewsletterLogSend(100), parallelOk: true }, // nothing runs before 10:30; SEND only (generation is run by hand: npm run newsletter:all), skipped quietly if nothing is generated
+  { time: '11:00', label: 'Calisthenics 1/2',     run: () => runCalisthenicsNBatch(1) },
   { time: '11:05', label: 'PdfHost 1/3',           run: () => runPdfhostBatch(1) },
   { time: '11:10', label: 'Google Sites 1/3',      run: () => runGoogleSiteBatch(1) },
   { time: '11:15', label: 'HackMD 1/2',            run: () => runHackmdBatch(1), parallelOk: true }, // posts via the HackMD API (postToHackMDApi), no browser
@@ -115,12 +118,12 @@ export const DAILY_SLOTS: DailySlot[] = [
   { time: '12:20', label: 'MediaFire 1/2',         run: () => runMediaFireBatch(1) },
   { time: '12:30', label: 'Notion 1/2',            run: () => runNotionBatch(1) },
   { time: '12:35', label: 'Tumblr 1/2',            run: () => runTumblrBatch(1) },
-  { time: '12:45', label: 'Dev.to 1/2',            run: () => runDevtoBatch(1) },
-  { time: '13:00', label: 'Coda 1/1',              run: () => runCodaBatch(1) },
+  // { time: '12:45', label: 'Dev.to 1/2',            run: () => runDevtoBatch(1) }, // removed from cron 2026-10-26 at the user's request; uncomment to re-enable
+  { time: '13:00', label: 'Coda 1/1',             run: () => runCodaBatch(1) },
   { time: '13:05', label: 'Pearltrees 2/3',        run: () => runPearltreesBatch(2) },
   { time: '13:15', label: 'LinkedIn Pulse 1/1',    run: () => runLinkedinPulseBatch(1) },
   { time: '13:20', label: 'Google Sites 2/3',      run: () => runGoogleSiteBatch(2) },
-  { time: '13:30', label: 'WordPress 1/1',         run: () => runWordpressBatch(1) },
+  { time: '13:30', label: 'WordPress 1/1',         run: () => runWordpressBatch(1) }, // re-enabled 2026-10-26 at the user's request (was paused 2026-10-23)
   { time: '13:35', label: 'PdfHost 2/3',           run: () => runPdfhostBatch(2) },
   { time: '13:45', label: 'FB Batch 3',            run: () => runFbBatch(3) },
   { time: '13:50', label: 'Telegraph 2/3',         run: () => runTelegraphBatch(2) },
@@ -148,12 +151,12 @@ export const DAILY_SLOTS: DailySlot[] = [
   { time: '16:15', label: 'Notion 2/2',            run: () => runNotionBatch(2) },
   { time: '16:20', label: '4shared 2/2',           run: () => runFourSharedBatch(2) },
   { time: '16:25', label: 'MediaFire 2/2',         run: () => runMediaFireBatch(2) },
-  { time: '16:30', label: 'Dev.to 2/2',            run: () => runDevtoBatch(2) },
+  // { time: '16:30', label: 'Dev.to 2/2',            run: () => runDevtoBatch(2) }, // removed from cron 2026-10-26 at the user's request; uncomment to re-enable
   { time: '16:35', label: 'Instapaper 3/3',        run: () => runInstapaperBatch(3) },
   { time: '16:45', label: 'LI Batch 3',            run: () => runLiBatch(undefined, 3) },
   { time: '17:00', label: 'FB Batch 5',            run: () => runFbBatch(5) },
   { time: '17:05', label: 'Raindrop 3/3',          run: () => runRaindropBatch(3) },
-  { time: '17:15', label: 'WordPress 2/2',         run: () => runWordpressBatch(2) },
+  { time: '17:15', label: 'WordPress 2/2',         run: () => runWordpressBatch(2) }, // re-enabled 2026-10-26 at the user's request (was paused 2026-10-23)
   { time: '17:20', label: 'X Batch 3',             run: () => runXBatch(3) },
   { time: '17:30', label: 'Calisthenics 3/3',      run: () => runCalisthenicsNBatch(3) },
   { time: '17:45', label: 'Linkmate 3/3',          run: () => runLinkmateBatch(3) },

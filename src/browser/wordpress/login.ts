@@ -110,6 +110,15 @@ export async function loginToWordpress(options?: {
     page = await browserContext.newPage();
   }
 
+  // 2026-10-23, at the user's request: do NOT check the login before posting - just hand the page to the poster. The saved
+  // session is used as it is; the poster opens the account's own blog editor and already handles a log-in redirect itself. The
+  // old check (visit wordpress.com, look at the URL, wait 20 s, throw "Unable to log in") failed on every account even with
+  // valid sessions (the homepage URL is not a logged-in indicator). Set WORDPRESS_CHECK_LOGIN=1 to bring the old check back.
+  if (process.env.WORDPRESS_CHECK_LOGIN !== '1') {
+    console.log('   Skipping the WordPress login check - going straight to posting with the saved session.');
+    return page;
+  }
+
   console.log('   Navigating to WordPress...');
   await page.goto('https://wordpress.com/', { waitUntil: 'domcontentloaded', timeout: 30000 });
 
@@ -118,7 +127,9 @@ export async function loginToWordpress(options?: {
 
   // TODO: Update this check with the correct logged-in indicator selector
   const currentUrl = await page.url();
-  const loggedIn = currentUrl.includes('/home') || currentUrl.includes('/dashboard') || currentUrl.includes('/posts');
+  // A logged-in visit to wordpress.com now lands on /sites (my.wordpress.com/sites); the old test only knew /home, /dashboard
+  // and /posts, so a perfectly good session was treated as logged out ("Unable to log in" on all 15, 2026-10-22).
+  const loggedIn = currentUrl.includes('/home') || currentUrl.includes('/dashboard') || currentUrl.includes('/posts') || currentUrl.includes('/sites');
   if (loggedIn) {
     console.log(`   ✅ Already logged in to WordPress (session restored)`);
     return page;
@@ -147,7 +158,7 @@ export async function loginToWordpress(options?: {
       await sleep(5000);
 
       const afterLogin = await page.url();
-      if (afterLogin.includes('/home') || afterLogin.includes('/dashboard')) {
+      if (afterLogin.includes('/home') || afterLogin.includes('/dashboard') || afterLogin.includes('/sites')) {
         console.log(`   ✅ Auto-login successful`);
         return page;
       }
@@ -160,7 +171,7 @@ export async function loginToWordpress(options?: {
   await sleep(20000);
 
   const finalUrl = await page.url();
-  const finalCheck = finalUrl.includes('/home') || finalUrl.includes('/dashboard') || finalUrl.includes('/posts');
+  const finalCheck = finalUrl.includes('/home') || finalUrl.includes('/dashboard') || finalUrl.includes('/posts') || finalUrl.includes('/sites');
   if (!finalCheck) {
     await closeWordpressBrowser();
     throw new Error(`Unable to log in to WordPress as ${email}.`);

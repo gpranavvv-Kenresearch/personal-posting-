@@ -12,7 +12,10 @@ import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
 
-export const GUARDIAN_ROOT = path.resolve('logs/guardian');
+/** Where all Guardian output lives. Set GUARDIAN_LOG_DIR (absolute path) to store it elsewhere; read on every call. */
+export function guardianRoot(): string {
+  return path.resolve(process.env.GUARDIAN_LOG_DIR?.trim() || 'logs/guardian');
+}
 
 export interface IncidentEvidence {
   screenshot?: string;   // repo-relative path
@@ -56,7 +59,12 @@ export function istTime(d = new Date()): string {
 }
 
 export function guardianDayDir(date = istDate()): string {
-  return path.join(GUARDIAN_ROOT, date);
+  return path.join(guardianRoot(), date);
+}
+
+/** Screenshots + page details for one day live inside that day's folder. */
+export function evidenceDayDir(date = istDate()): string {
+  return path.join(guardianDayDir(date), 'evidence');
 }
 
 /** Remove credentials / personal data before anything is written to disk or sent to a model. */

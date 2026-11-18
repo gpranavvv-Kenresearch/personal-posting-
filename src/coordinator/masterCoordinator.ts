@@ -61,6 +61,7 @@ function extractSocialPost(rawContent: string | undefined): string | null {
 }
 
 import { ensureTargetUrl, injectUTM, UTM_PARAMS } from '../utils/utm.js';
+import { resolveMediaPath } from '../utils/driveDownload.js';
 import { recordError } from '../errorInterceptor.js';
 import { applyFix } from '../autoFix.js';
 import { postToHackMDApi } from '../browser/hackmd/apiPoster.js';
@@ -601,12 +602,17 @@ export async function runXBatch(batchNum: number = 1, rowsOverride?: SheetRow[])
 async function postToIgAccount(accountName: string, imagePath: string, caption: string): Promise<{ success: boolean; error?: string; postUrl?: string }> {
   const account = getInstagramAccountByNickname(accountName);
   if (!account) return { success: false, error: `Instagram account not found: ${accountName}` };
+  let cleanupMedia = () => {};
   try {
+    // Local path -> unchanged; Google Drive link -> downloaded to temp (Instagram can't post text-only, so a failed download fails the post).
+    const media = await resolveMediaPath(imagePath);
+    cleanupMedia = media.cleanup;
     const page = await loginToInstagram(account);
-    return await postToInstagram(page, { filePath: imagePath, description: caption });
+    return await postToInstagram(page, { filePath: media.path, description: caption });
   } catch (err: any) {
     return { success: false, error: err.message };
   } finally {
+    cleanupMedia();
     await closeInstagramBrowser().catch(() => {});
   }
 }

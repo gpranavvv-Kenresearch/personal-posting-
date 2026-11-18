@@ -1,6 +1,7 @@
 ﻿import { chromium, BrowserContext, Page } from 'playwright';
 import path from 'path';
 import fs from 'fs';
+import readline from 'readline';
 import 'dotenv/config';
 import { killChromeForProfile } from '../../utils/killChrome';
 import { safeCloseContext } from '../../utils/safeClose.js';
@@ -250,11 +251,21 @@ async function main() {
   console.log(`\n🔐 Substack Login${nickname ? ` (${nickname})` : ''}`);
 
   try {
-    await loginToSubstack({ nickname, visible: true });
-    await sleep(3000);
+    const page = await loginToSubstack({ nickname, visible: true });
+    // Judge the login by the real session cookie, not by "no email box visible" (isLoggedIn's fallback says yes for a logged-out visitor).
+    const cookies = await page.context().cookies('https://substack.com');
+    const sid = cookies.filter(c => /^(substack\.sid|connect\.sid)$/i.test(c.name));
+    console.log(sid.length
+      ? `   ✅ Substack login cookie present (${sid.map(c => c.name).join(', ')})`
+      : `   ❌ NO Substack login cookie (cookies seen: ${cookies.map(c => c.name).slice(0, 6).join(', ') || 'none'}) — this account is NOT logged in`);
+    // Like src/tools/loginWordpress.ts: keep the window open until ENTER, ignoring anything already queued in the terminal.
+    await new Promise<void>(resolve => { const d = () => {}; process.stdin.on('data', d); process.stdin.resume(); setTimeout(() => { process.stdin.off('data', d); resolve(); }, 1200); });
+    console.log('   Look at the browser window. It stays open until you press ENTER here to save and close...');
+    const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+    await new Promise<void>(resolve => rl.question('', () => { rl.close(); resolve(); }));
     await closeSubstackBrowser(); // writes cookie-backup.json
     console.log('\n✅ Session saved (cookie backup written).');
-    process.exit(0);
+    process.exit(sid.length ? 0 : 2);
     console.log('\n✅ Session saved. You can now run the full agent.');
     console.log('   Press Ctrl+C to exit.');
     await new Promise(() => {}); // Keep browser open
@@ -264,7 +275,7 @@ async function main() {
   }
 }
 
-if (process.argv[1]?.includes('substack/login')) {
+if (process.argv[1]?.includes('substack/login') || process.argv[1]?.includes('substack\\login')) { // Windows paths use backslashes
   main();
 }
 

@@ -82,7 +82,9 @@ export async function postToHackMDApi(
     const markdown = turndown.turndown(htmlWithUtm);
 
     // Build the full markdown body with title heading
-    const body = `# ${title}\n\n${markdown}`;
+    // YAML front matter: HackMD publishes notes as "noindex, nofollow" by default
+    // (verified 2026-11-13 on live notes), so override explicitly for SEO.
+    const body = `---\nrobots: index, follow\n---\n\n# ${title}\n\n${markdown}`;
 
     console.log(`   [HackMD API] Creating note: "${title.slice(0, 60)}..."`);
 

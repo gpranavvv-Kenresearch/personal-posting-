@@ -290,3 +290,80 @@
 - Not verified yet: capture during a REAL failed post (only unit-tested). If a poster closes its browser before throwing, the incident has a note and no screenshot.
 - Removed 24 files with no importer anywhere (knip + manual grep): 11 old `*BatchAgentNew` agents superseded by `run*Batch` in masterCoordinator (coda, fb, letsdiskuss, li, naver, note, notion, paragraph, patreon, substack, velog), `xPostingAgent`, `contentGenerator`, `reportDataAgent`, `seoAgent`, `sanityAgent`, `config/openRouterClient`, `config/schedule`, `browser/popupGuard`, `browser/articlescad/*`, `newsletter-outlook/index` + `leadQuality`, `src/__test-prompt1.ts`. tsc errors 23 -> 21, no missing-module errors. Recover with `git revert` of the removal commit.
 - Note: `sanityAgent` ("14 pre-post checks") was documented as active but nothing called it; pre-post validation is NOT running.
+
+## 2026-10-23 - WordPress removed from the daily cron (paused)
+
+- Request: take WordPress out of `npm run dev` for now. Both WordPress slots in `DAILY_SLOTS` (`src/scheduler-new.ts`: 13:30 "WordPress 1/1" and 17:15 "WordPress 2/2") are commented out; `runWordpressBatch` and its import are untouched. The catch-up sweeper and the cron both read the same table, so neither will run it.
+- To re-enable: uncomment the two lines. A running daemon needs a restart for this to take effect.
+
+## 2026-10-23 - WordPress: manual login tool (login.ts cannot recover a logged-out session)
+
+- Evidence: guardian sample log 2026-10-22 - WordPress 0/15, every row "Unable to log in" after "Not logged in - waiting 20 seconds for manual login...". Cause: `loginToWordpress` (`src/browser/wordpress/login.ts`) launches Chrome `headless: true`, so the 20 s "manual login" wait has no visible window; and none of the 15 accounts in `.accounts/accounts-wordpress.json` has a password, so the auto-login branch never runs either. The file also still has TODO placeholders for the logged-in check and selectors.
+- Added `src/tools/loginWordpress.ts` (modelled on `loginTistory.ts`): `npx tsx src/tools/loginWordpress.ts <nickname>` opens a visible window on the account's session folder, you log in by hand, press Enter, and it verifies by loading wordpress.com/sites (not bounced to log-in). `--list` shows nicknames and session folders. No password typed or stored.
+- Not changed: `login.ts` itself. WordPress stays out of the daily cron (see the entry above) until the sessions are logged in again and a single live post is confirmed.
+
+## 2026-10-23 - WordPress poster: auto-tick "I am human", per-account blog URLs, /sites logged-in check
+
+- Request: the WordPress blogs keep showing a "Confirm you are human" page (a plain `.check-wrap` "I am human" checkbox) in the posting flow, and each account must open its own blog.
+- `src/browser/wordpress/poster.ts`: new `tickHumanGate()`; `gotoWithRetry()` now calls it after every navigation (watches ~16 s, ticks the label each time it appears, tolerates a second gate after the reload). Only that plain checkbox is touched - a real captcha puzzle is not.
+- `.accounts/accounts-wordpress.json` (backup `.bak-2026-10-23`): `blogUrl` set to each account's site ROOT (no trailing slash; `my.wordpress.com/sites/<host>` converted to `https://<host>`) because the poster builds `${blogUrl}/wp-admin/post-new.php`; the URLs exactly as given are kept in `openUrl` (used by `checkSessions.ts`). 13 accounts set; `sameeksha` and `abhinav` have no URL yet and stay on the generic `https://wordpress.com` flow. `pranav` and `vansh` were given the same blog (`kenniesresearch`) - to be confirmed.
+- `src/browser/wordpress/login.ts`: the logged-in test only knew `/home`, `/dashboard`, `/posts`; a valid session now lands on `/sites`, so all 15 accounts were treated as logged out ("Unable to log in", guardian log 2026-10-22). `/sites` added to the three checks.
+- Not verified live: no WordPress post has been run yet. `src/browser-clone/wordpress/*` is a separate copy and was NOT changed. WordPress is still commented out of `DAILY_SLOTS` until a live test post works.
+
+## 2026-10-23 - WordPress posting: login check skipped
+
+- Request: don't check the login when running the posting script, just run it. `loginToWordpress` (`src/browser/wordpress/login.ts`) now returns the page right after launching the saved profile (before "Navigating to WordPress..." / the 20 s manual-login wait / the "Unable to log in" throw). The poster goes straight to the account's blog editor and already handles a log-in redirect. `WORDPRESS_CHECK_LOGIN=1` restores the old check. Cause of the old failure: the homepage URL is not a logged-in indicator, so even valid sessions waited 20 s and threw.
+- Not verified live yet.
+
+## 2026-10-23 - Standalone login scripts printed nothing on Windows (substack, patreon, reddit)
+
+- Symptom: `npx tsx src/browser/substack/login.ts --nickname pranav` exited silently. Cause: the "run as a script" guard at the bottom tested `process.argv[1].includes('substack/login')` (forward slash only); on Windows the path has backslashes, so `main()` never ran. Fixed in `src/browser/substack/login.ts`, `patreon/login.ts` and `reddit/login.ts` by also matching the backslash form (the other login files already did).
+
+## 2026-10-23 - LinkedIn image/document post URL extraction (imagePoster.ts)
+- Symptom: daily review 2026-10-22: 14 LinkedIn "URL-confirmation" failures (post likely live, batch marked failed -> duplicate risk).
+- Class: SCRIPT. Cause: image flow threw when no URL was found after Post; DOM scan took cards[0] (pinned/other card possible).
+- Fix: image flow now returns an empty URL (like text/document flows) when Post was clicked; throws only if Post was never clicked. Image + document DOM scans prefer the card whose text matches the first ~50 chars of the post, fall back to cards[0].
+- Not live-tested yet. Files: src/browser/linkedin/imagePoster.ts
+- Follow-up 2026-10-23: single-image flow now mirrors the document flow after Post (wait for composer to close, stay on /feed, scroll top, read DOM card matched by post text, empty URL allowed). Removed its trip to recent-activity/all + Send->Copy link + 22s poll. fetchPostUrlViaCopyLink() is now unused (kept). Not live-tested.
+- Follow-up 2026-10-23b: user wants NO refresh/relocate after Post. Document + image flows now call readPostUrlWithoutNavigating(): waits on the current page and re-reads the DOM (2/3/3/4/5s), no goto/reload/newPage after Post. Text flow (poster.ts) already had none. Not live-tested.
+
+## 2026-10-26 - scheduler + Notion window
+- WordPress 13:30 and 17:15 slots re-enabled; Dev.to 12:45 and 16:30 slots commented out (user request). Files: src/scheduler-new.ts
+- Notion batch now always headed (headless:false, minimized:true) in loginNotionTool. Files: src/tools/browserTools.ts
+- 2026-10-27 Notion window: viewport = real screen size; window maximized-then-minimized at launch (restores full screen); setNotionWindowState(minimized) after the temp HTML tab opens/closes and before the post. Files: src/browser/notion/login.ts, poster.ts. Not live-tested.
+
+## 2026-11-05 - newsletter in cron
+- Added "Newsletter 1/1" slot at 12:45 IST (parallelOk): runNewsletterDailySend(100) sends up to 100 campaign emails/day to Approved rows via sendStep one row at a time with the remaining budget. Still dry-run unless NEWSLETTER_LIVE=1. Files: src/scheduler-new.ts, src/newsletter-outlook/runNewsletterCampaignBatch.ts
+
+## 2026-11-06 - Instagram Drive images
+- postToIgAccount now resolves the "Images URL" value via resolveMediaPath (Drive link -> temp download, local path unchanged), same as X/LinkedIn. Files: src/coordinator/masterCoordinator.ts
+
+## 2026-11-12 — Instagram ENOENT: sheet Drive links not recognised
+- Cause: "Images URL" holds `https://lh3.googleusercontent.com/d/<id>` links; `isDriveUrl` only matched drive.google.com/docs.google.com, so the URL went to Playwright `setFiles` as a local path -> ENOENT.
+- Fix: `src/utils/driveDownload.ts` now also matches lh*.googleusercontent.com and drive.usercontent.google.com; any other http(s) URL throws a clear error instead of ENOENT. Verified: real sheet link downloads (2.2 MB png).
+- Side effect: X posting used the same resolver, so it was silently posting text-only for these links; now fixed too.
+
+## 2026-11-13 — HackMD notes were noindex, nofollow
+- Cause: HackMD default robots meta is "noindex, nofollow" (checked 6 live notes); apiPoster sent no YAML front matter, so none of the ~950 notes could be indexed.
+- Fix: src/browser/hackmd/apiPoster.ts body now starts with `---\nrobots: index, follow\n---`. New notes only; old notes still noindex until re-patched. Verify on the next posted note's page source.
+
+## 2026-11-16 — Windows 3:00 PM task targeted the wrong project
+- Cause: the initial scheduler setup assumed `npm run dev all` should run from `x-posting-agent`.
+- Fix: the 3:00 PM VS Code workspace now opens `Branding Distribution/ken-branding-agent` and runs `npm run dev all`; the scheduled task was renamed from `Ken-X-All-1500` to `Ken-Branding-All-1500`.
+
+## 2026-11-16 — Newsletter cron now sends the "Newsletter Log" drafts
+- Why: 10:00 cron slot used the Campaign-tab flow (1 lead, 0 pending, dry-run), while the real workflow generates drafts in "Newsletter Log".
+- Change: new src/newsletter-outlook/runLogDraftSend.ts spawns scripts/newsletter-send-drafts.ts (--date=pending = newest batch with generated drafts from the last 3 days; --no-approval = send without Approved=yes; --yes = skip the 10 s pause). scheduler-new.ts slot "Newsletter 1/1" calls it. Sends only if NEWSLETTER_LIVE=1; without Approved=yes only if NEWSLETTER_AUTO_APPROVE=1. Cron does not generate.
+- 2026-11-16 (later): slot "Newsletter 1/1" (10:00, parallelOk + noWatchdog) now runs runNewsletterDaily = daily-batch --size=100 -> generate-100 -> send-drafts, so generation is part of the cron. Medium moved 10:20 -> 10:30 so posting starts at 10:30. ChatGPT browser runs alongside the posting browsers (RAM).
+- 2026-11-16 (later 2): Newsletter slot moved to 10:55 (nothing runs before 10:30); send step skips quietly when there is no generated content.
+- 2026-11-16 (later 3): cron newsletter slot (10:55) is SEND only; generation is manual (npm run newsletter:all).
+- 2026-11-16 (later 4): --date=pending = today's batch only; no generated rows today -> skip.
+- 2026-11-16 (later 5): --date=pending no longer uses dates: first 100 rows (sheet order) with Status=generated across the whole Newsletter Log; sent rows (Status=sent, Sent At) are never re-picked; same email twice -> first row only. WARNING: 94 stale generated drafts from 2026-10-23 are first in line.
+- 2026-11-16 (later 6): removed NEWSLETTER_AUTO_APPROVE; cron send always ignores Approved. Only NEWSLETTER_LIVE=1 controls real sending.
+
+## 2026-11-18 — Windows Task Scheduler launchers stopped
+- Cause: the daily launchers were still registered in Windows Task Scheduler even though scheduling is being moved to Codex/GPT automations.
+- Action: terminated and disabled `Ken-Daily-Agents-1020` and `Ken-Branding-All-1500`; retained both task definitions so the change is recoverable. The obsolete `Ken-X-All-1500` task was not present.
+- Verification: native `schtasks.exe /Query` reports both retained tasks as `Disabled` with `Next Run Time: N/A`.
+- Later user request: permanently deleted both Windows task registrations. Also stopped the already-running task-launched trees: branding `bulk_generate.py --count 20` (including its `run_one.py`, ChatGPT driver, Playwright and Chrome children) and the X posting `node --import=tsx src/index.ts` daemon (including its keep-awake and browser children).
+- Final verification: both `schtasks.exe /Query` calls return “cannot find the file specified”, and no matching scheduler/generator Node or Python process remains. The `.scheduler` install/launcher files are retained for audit/reinstallation; Codex automations are unchanged.

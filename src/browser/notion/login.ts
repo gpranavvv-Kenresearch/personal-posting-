@@ -103,6 +103,19 @@ async function isLoggedIn(page: Page): Promise<boolean> {
   }
 }
 
+/**
+ * Sets the OS window that holds `page` to the given state through CDP. 'minimized' keeps it in the taskbar
+ * (it only opens when the user clicks it). Best-effort: never throws.
+ */
+export async function setNotionWindowState(page: Page, state: 'minimized' | 'maximized'): Promise<void> {
+  try {
+    const cdp = await page.context().newCDPSession(page);
+    const { windowId } = await cdp.send('Browser.getWindowForTarget');
+    await cdp.send('Browser.setWindowBounds', { windowId, bounds: { windowState: state } });
+    await cdp.detach().catch(() => {});
+  } catch { /* ignore */ }
+}
+
 export async function loginToNotion(options?: { nickname?: string; headless?: boolean; minimized?: boolean }): Promise<Page> {
   const account = options?.nickname
     ? getNotionAccountByNickname(options.nickname) ?? getActiveNotionAccount()
@@ -159,10 +172,10 @@ export async function loginToNotion(options?: { nickname?: string; headless?: bo
   if (minimized) {
     try {
       const tmpPage = browserContext.pages()[0] || await browserContext.newPage();
-      const cdp = await browserContext.newCDPSession(tmpPage);
-      const { windowId } = await cdp.send('Browser.getWindowForTarget');
-      await cdp.send('Browser.setWindowBounds', { windowId, bounds: { windowState: 'minimized' } });
-      await cdp.detach().catch(() => {});
+      // maximize FIRST, then minimize: Chrome remembers the maximized state, so when the user clicks the
+      // taskbar icon the window opens FULL SCREEN (briefly flashes once at launch).
+      await setNotionWindowState(tmpPage, 'maximized');
+      await setNotionWindowState(tmpPage, 'minimized');
     } catch { /* ignore */ }
   }
 

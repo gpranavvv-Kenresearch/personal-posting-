@@ -1,6 +1,6 @@
 import { Page } from 'playwright';
 import { injectUTM, UTM_PARAMS } from '../../utils/utm.js';
-import { gotoWithHardRefreshRetry } from './login.js';
+import { gotoWithHardRefreshRetry, setNotionWindowState } from './login.js';
 
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
 
@@ -29,7 +29,10 @@ export async function postToNotion(
   // only; the window itself stays minimized in the taskbar the whole time
   // (confirmed live 2026-09-20: the old CDP "maximized" call here was
   // exactly what popped the window open mid-post).
-  await page.setViewportSize({ width: 1400, height: 900 }).catch(() => {});
+  // Full-screen sized render surface (the real screen size), window stays minimized in the taskbar.
+  const screenSize = await page.evaluate(() => ({ w: window.screen.availWidth, h: window.screen.availHeight })).catch(() => null);
+  await page.setViewportSize({ width: screenSize?.w || 1920, height: screenSize?.h || 1080 }).catch(() => {});
+  await setNotionWindowState(page, 'minimized');
 
   // Step 1: Navigate directly to a fresh blank page — skips the old
   // "New page" button + "Page" type popup + URL-slug-confirmation retry
@@ -73,6 +76,8 @@ export async function postToNotion(
   console.log('   Rendering HTML in temp page and copying...');
   try {
     const tempPage = await page.context().newPage();
+    // a new tab can pull the minimized window up -- push it straight back into the taskbar
+    await setNotionWindowState(tempPage, 'minimized');
     try {
       await tempPage.setContent(htmlContent, { waitUntil: 'domcontentloaded', timeout: 20000 });
       await tempPage.waitForTimeout(2000);
@@ -83,6 +88,7 @@ export async function postToNotion(
       console.log('   ✅ HTML rendered and copied');
     } finally {
       await tempPage.close();
+      await setNotionWindowState(page, 'minimized');
     }
   } catch (err: any) {
     console.warn(`   ⚠️ Could not render/copy HTML: ${err.message}`);

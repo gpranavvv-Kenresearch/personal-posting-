@@ -5,11 +5,37 @@ import { injectUTM, UTM_PARAMS } from '../../utils/utm.js';
 const CLICK_DELAY = 2000;
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
 
+/**
+ * WordPress blogs keep putting a "Confirm you are human" page in front of the site: a plain "I am human" checkbox
+ * (<div class="check-wrap"><input type="checkbox"><label for=...>I am human</label></div>). Tick it every time it shows up.
+ * Watches for a few seconds after each navigation (the box can appear after "Checking your browser..." and the page reloads
+ * after the tick, so a second one may follow). Only this plain checkbox is touched; a real captcha puzzle is not.
+ */
+async function tickHumanGate(page: Page, watchMs = 16000): Promise<boolean> {
+  let ticked = false;
+  const end = Date.now() + watchMs;
+  while (Date.now() < end) {
+    const label = page.locator('.check-wrap label, label:has-text("I am human")').first();
+    if (await label.isVisible({ timeout: 1000 }).catch(() => false)) {
+      await label.click({ timeout: 5000 }).catch(() => {});
+      ticked = true;
+      console.log('   ☑️ Ticked "I am human" (WordPress human check)');
+      await sleep(3000);
+    } else if (ticked) {
+      break;
+    } else {
+      await sleep(1000);
+    }
+  }
+  return ticked;
+}
+
 async function gotoWithRetry(page: Page, url: string, expectedDomain: string, retries = 3): Promise<void> {
   for (let attempt = 1; attempt <= retries; attempt++) {
     try {
       await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 30000 });
     } catch { /* timeout — check URL anyway */ }
+    await tickHumanGate(page);
     const landed = page.url();
     if (landed !== 'about:blank' && landed !== '' && landed.includes(expectedDomain)) return;
     console.log(`   ⚠️ Navigation to ${url} landed on "${landed}" (attempt ${attempt}/${retries}) — retrying...`);

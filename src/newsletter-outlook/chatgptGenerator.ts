@@ -24,7 +24,12 @@ import path from 'path';
 export const NEWSLETTER_CHATGPT_ACCOUNT = 'newsletter';
 export const NEWSLETTER_CHAT_URL = process.env.NEWSLETTER_CHAT_URL || 'https://chatgpt.com/?temporary-chat=true';
 
-const SEND_BUTTON_SELECTOR = 'button[data-testid="send-button"], button[aria-label="Send prompt"]';
+// Same list and order as the blog flow (blogGenAgent.ts SEND_SELECTORS), which finds the button reliably.
+const SEND_SELECTORS = [
+  'button[data-testid="send-button"]',
+  'button[aria-label="Send prompt"]',
+  'button[aria-label*="Send"]',
+];
 const STOP_BUTTON_SELECTOR = 'button[data-testid="stop-button"], button[aria-label*="Stop streaming"], button[aria-label*="Stop"]';
 // Matches both the old data-message-author-role attribute and the new UI's
 // div[data-markdown-text-style="assistant-message"] (confirmed live
@@ -132,21 +137,36 @@ async function readReplyStable(page: Page): Promise<string> {
  * (confirmed live on the blog flow 2026-09-28), which otherwise burns the whole poll budget at 0 chars.
  */
 async function sendAndConfirm(page: Page): Promise<void> {
-  const sendBtn = page.locator(SEND_BUTTON_SELECTOR).first();
-  const MAX_SEND_ATTEMPTS = 3;
+  // Same send logic as the blog flow (generateBlogViaChatGpt): loop SEND_SELECTORS taking .last(), a click that throws
+  // counts as "not clicked", focus the composer + Enter when no button is visible, and treat Stop button / assistant
+  // message / URL moving to /c/<id> / our own message bubble as "it went through". Keeps clicking every ~5 s.
+  async function clickSend(): Promise<boolean> {
+    for (const sel of SEND_SELECTORS) {
+      const btn = page.locator(sel).last();
+      if (await btn.isVisible({ timeout: 3000 }).catch(() => false)) {
+        if (await btn.click({ timeout: 5000 }).then(() => true).catch(() => false)) return true;
+      }
+    }
+    return false;
+  }
+  const MAX_SEND_ATTEMPTS = 20; // ~100 s cap so a dead session cannot hang the run forever
   for (let attempt = 1; attempt <= MAX_SEND_ATTEMPTS; attempt++) {
     await dismissBlockingModals(page).catch(() => {});
-    if (await sendBtn.isVisible({ timeout: 3000 }).catch(() => false)) await sendBtn.click();
-    else await page.keyboard.press('Enter').catch(() => {});
+    if (!(await clickSend())) {
+      console.log(`   [newsletter:chatgpt] ⚠️ Send button not visible — focusing the composer and pressing Enter`);
+      await page.locator(COMPOSER_SELECTOR).first().click({ timeout: 3000 }).catch(() => {});
+      await page.keyboard.press('Enter').catch(() => {});
+    }
     const registered = await Promise.race([
-      page.locator(STOP_BUTTON_SELECTOR).first().waitFor({ state: 'visible', timeout: 8000 }).then(() => true).catch(() => false),
-      page.locator(ASSISTANT_MESSAGE_SELECTOR).first().waitFor({ state: 'visible', timeout: 8000 }).then(() => true).catch(() => false),
+      page.locator(STOP_BUTTON_SELECTOR).first().waitFor({ state: 'visible', timeout: 5000 }).then(() => true).catch(() => false),
+      page.locator(ASSISTANT_MESSAGE_SELECTOR).first().waitFor({ state: 'visible', timeout: 5000 }).then(() => true).catch(() => false),
+      page.waitForURL(/\/c\/[0-9a-f-]{8,}/i, { timeout: 5000 }).then(() => true).catch(() => false),
+      page.locator('[data-message-author-role="user"]').first().waitFor({ state: 'visible', timeout: 5000 }).then(() => true).catch(() => false),
     ]);
     if (registered) return;
-    console.log(`   [newsletter:chatgpt] ⚠️ Send did not register (attempt ${attempt}/${MAX_SEND_ATTEMPTS})${attempt < MAX_SEND_ATTEMPTS ? ' — retrying...' : ''}`);
-    await page.waitForTimeout(2000);
+    console.log(`   [newsletter:chatgpt] ⚠️ Send did not register (attempt ${attempt}/${MAX_SEND_ATTEMPTS})${attempt < MAX_SEND_ATTEMPTS ? ' — clicking send again...' : ''}`);
   }
-  throw new Error('SEND_NOT_CONFIRMED: could not confirm the newsletter prompt was sent after 3 attempts (no Stop button or assistant message appeared).');
+  throw new Error(`SEND_NOT_CONFIRMED: could not confirm the newsletter prompt was sent after ${MAX_SEND_ATTEMPTS} attempts (no Stop button or assistant message appeared).`);
 }
 
 // Sent once if the reply is not the five-section deliverable (e.g. "I have reviewed the prompt...").
@@ -280,6 +300,15 @@ async function typePromptIntoComposer(page: Page, prompt: string): Promise<void>
  */
 async function ensureUnpersonalized(page: Page): Promise<void> {
   const stateEl = () => page.getByText(/^(Personalized|Unpersonalized)$/).first();
+  // 2026-10-22: ChatGPT removed the Personalized/Unpersonalized selector from temporary chats (the start screen now only
+  // says "Temporary chat - This chat won't appear in your conversation history", with a "Turn off temporary chat" icon),
+  // so the loop below could never succeed and every generation died here. When the selector does not exist at all but the
+  // page IS a temporary chat, go ahead: that is the protection against memory leaking into the draft.
+  const isTemporaryChat = () => page.getByRole('button', { name: /Turn off temporary chat/i }).first().isVisible({ timeout: 3000 }).catch(() => false);
+  if (!(await stateEl().isVisible({ timeout: 8000 }).catch(() => false)) && (await isTemporaryChat())) {
+    console.log('   [newsletter:chatgpt] No Personalized/Unpersonalized selector in this ChatGPT UI; chat is a temporary chat — continuing.');
+    return;
+  }
   for (let attempt = 1; attempt <= 3; attempt++) {
     await stateEl().waitFor({ state: 'visible', timeout: 15000 }).catch(() => {});
     const label = ((await stateEl().innerText({ timeout: 5000 }).catch(() => '')) || '').trim();
@@ -326,7 +355,11 @@ export async function generateNewsletterViaChatGpt(opts: {
   // NOT attached as a file: this account is on the Free plan, whose daily file-upload limit ran out after ~14 emails.
   // From then on the upload silently failed ("The attached prompt file is not available in this conversation") and ChatGPT
   // answered from memory — every reply was about the same report. The prompt (~17k chars) fits in the chat box, so type it.
-  await typePromptIntoComposer(page, prompt);
+  // Pasted exactly like the blog flow (pasteIntoChatGptComposer: clears the box, synthetic paste event, insertText
+  // fallback, accepts ChatGPT turning a long paste into its own attachment, throws if neither landed).
+  await pasteIntoChatGptComposer(page, prompt);
+  await page.waitForTimeout(1000);
+  await dismissBlockingModals(page).catch(() => {});
   await sendAndConfirm(page);
 
   await waitForCompletion(page);

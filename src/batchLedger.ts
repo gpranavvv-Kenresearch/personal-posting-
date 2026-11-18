@@ -197,7 +197,10 @@ export async function runSlotOnce(slot: DailySlot, opts: { catchUp?: boolean } =
  * catch-up sweeper doesn't treat it as stuck.
  */
 export async function waitForOtherSlots(slots: DailySlot[], selfLabel: string, pollMs = 30_000): Promise<void> {
-  const cutoff = hhmmToMinutes(process.env.QUEUE_CUTOFF_IST || '23:30');
+  // After QUEUE_CUTOFF_IST no new batch starts (queued ones are skipped, nothing is retried), so only batches that are
+  // actually still running can hold the summary back; SUMMARY_CUTOFF_IST (default 23:30) is the hard stop for waiting on those.
+  const queueCutoff = hhmmToMinutes(process.env.QUEUE_CUTOFF_IST || '23:30');
+  const cutoff = hhmmToMinutes(process.env.SUMMARY_CUTOFF_IST || '23:30');
   let announced = false;
   for (;;) {
     const ledger = readLedger();
@@ -205,6 +208,7 @@ export async function waitForOtherSlots(slots: DailySlot[], selfLabel: string, p
     const pending = slots.filter((s) => {
       if (s.label === selfLabel || hhmmToMinutes(s.time) > nowMin) return false;
       const e = ledger.slots[s.label];
+      if (nowMin > queueCutoff) return !!e && e.status === 'running';
       return !e || e.status === 'running' || needsRerun(e);
     });
     if (pending.length === 0) return;
