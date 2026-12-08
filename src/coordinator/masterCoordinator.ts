@@ -61,17 +61,19 @@ function extractSocialPost(rawContent: string | undefined): string | null {
 }
 
 import { ensureTargetUrl, injectUTM, UTM_PARAMS } from '../utils/utm.js';
-import { resolveMediaPath } from '../utils/driveDownload.js';
+import { resolveMediaPath, isPdfMedia } from '../utils/driveDownload.js';
 import { recordError } from '../errorInterceptor.js';
 import { applyFix } from '../autoFix.js';
 import { postToHackMDApi } from '../browser/hackmd/apiPoster.js';
-import { getHackMDAccounts } from '../browser/hackmd/login.js';
+import { getHackMDAccounts, loginToHackMD, closeHackMDBrowser } from '../browser/hackmd/login.js';
+import { postToHackMDV2 } from '../browser/hackmd/posterV2.js';
 import { runSeoAnalysis } from '../agents/seoAgentNew.js';
 import { generateTweet, generateInstagramPost, generateXThread, generateFbPost, generateTumblrPost, generateLiPost, generateMediumPost, generateVcruPost, generateGoogleSitePost, generateDevtoPost, generateLinkedinPulsePost, generateCalisthenicsPost, generateSubstackPost, generateHackmdPost, generateLinkmatePost, generateMastodonPost, generateTelegraphPost, generateBookmarkNote, MAX_POST_LENGTH, hasUnfilledPlaceholder } from '../agents/contentAgentNew.js';
 import { postToTelegraph } from '../browser/telegraph/poster.js';
 import { loginToInstagram, closeInstagramBrowser, getInstagramAccountByNickname } from '../browser/instagram/login.js';
 import { postToInstagram } from '../browser/instagram/poster.js';
 import { runXAgent, runXThreadAgent } from '../agents/xAgentNew.js';
+import { ensureApprovedSocialImage } from '../agents/socialImagePipeline.js';
 import { xAccountHasCapacity, incrementCount as incrementXCount } from '../config/accountTracker.js';
 import { executeBrowserTool, closeFbSession, closeLiSession } from '../tools/browserTools.js';
 import {
@@ -141,6 +143,7 @@ import {
   savePdfPath,
   appendRssExtractionRows,
 } from '../sheets/sheets.js';
+import { savePlatformContentResult } from '../sheets/platformContent.js';
 import { htmlToPdf, makeSlug } from '../utils/contentConverter.js';
 import { loginToPdfHost, closePdfHostBrowser } from '../browser/pdfhost/login.js';
 import { postToPdfHost } from '../browser/pdfhost/poster.js';
@@ -486,7 +489,7 @@ async function diagnoseError(
  * SERP check disabled — re-enable by uncommenting runSeoAnalysis calls
  */
 export async function runXBatch(batchNum: number = 1, rowsOverride?: SheetRow[]): Promise<void> {
-  const batchUrls = rowsOverride ?? await getRowsNeedingPlatformColumn('X', 15);
+  const batchUrls = rowsOverride ?? await getRowsNeedingPlatformColumn('X', 15, { requireImage: true });
 
   if (batchUrls.length === 0) {
     console.log('[X BATCH] No rows available');
@@ -518,50 +521,36 @@ export async function runXBatch(batchNum: number = 1, rowsOverride?: SheetRow[])
         continue;
       }
 
-      // Use sheet content if available, otherwise generate
-      let tweet = row.xPost?.trim() || '';
+      const tweet = row.xPost?.trim() || '';
       if (!tweet) {
-        console.log(`    ℹ️  No sheet content — generating tweet for: ${row.title.slice(0, 50)}`);
-        try {
-          tweet = await generateTweet({ url: row.targetUrl, title: row.title, seoRanking: 999, priority: row.priority ?? 'P3', marketValue: row.marketValue });
-        } catch (genErr: any) {
-          console.log(`    ⏭ Skipping — generation failed: ${genErr.message}`);
-          continue;
-        }
-        if (!tweet?.trim()) { console.log(`    ⏭ Skipping — generated content empty`); continue; }
+        console.log(`    ⏭ Skipping row ${row.rowIndex} — X Post is empty`);
+        continue;
       }
-      let xResult = await runXAgent({ tweetText: tweet, accountHandle: row.name, imagePath: row.imagesUrl });
-
-      // The poster throws "TWEET_OVER_LIMIT:<excess>" when X's own character
-      // counter goes negative (its weighted count can differ slightly from
-      // our .length check, e.g. bold-unicode digits) — generateTweet already
-      // supports a tightened re-generation via overLimitBy, but nothing was
-      // ever calling it on this specific failure, so the tweet just failed
-      // outright instead of retrying shorter. Regenerate once and retry.
-      const overLimitMatch = /^TWEET_OVER_LIMIT:(\d+)$/.exec(xResult.error ?? '');
-      if (!xResult.success && overLimitMatch) {
-        const excess = parseInt(overLimitMatch[1], 10);
-        console.log(`    ⚠️  Tweet was ${excess} chars over X's limit — regenerating shorter and retrying...`);
-        try {
-          tweet = await generateTweet({ url: row.targetUrl, title: row.title, seoRanking: 999, priority: row.priority ?? 'P3', marketValue: row.marketValue, overLimitBy: excess });
-          xResult = await runXAgent({ tweetText: tweet, accountHandle: row.name, imagePath: row.imagesUrl });
-        } catch (retryErr: any) {
-          console.log(`    ⚠️  Over-limit retry generation failed: ${retryErr.message}`);
-        }
+      const imagePath = row.socialPostImagePath?.trim() && fs.existsSync(row.socialPostImagePath)
+        ? row.socialPostImagePath.trim()
+        : row.imagesUrl?.trim();
+      if (!imagePath) {
+        console.log(`    ⏭ Skipping row ${row.rowIndex} — existing X image is missing`);
+        continue;
       }
+      const xResult = await runXAgent({ tweetText: tweet, accountHandle: row.name, imagePath });
 
       // 3. Save result
+      if (!xResult.success && xResult.error?.startsWith('X_SESSION_NOT_AUTHENTICATED:')) {
+        console.log(`    ⏭ Skipping ${row.name}: saved X Chrome profile is not logged in`);
+        continue;
+      }
+
       if (xResult.success) {
-        incrementXCount('x', row.name);
+        if (xResult.tweetUrl) incrementXCount('x', row.name);
         await savePlatformColumnResult(row.rowIndex, 'X', {
           url: xResult.tweetUrl || '',
-          status: 'Posted',
+          status: xResult.tweetUrl ? 'Posted' : 'Needs URL Review',
           batch: batchLabel,
-          post: tweet,
+          post: xResult.tweetText,
         });
-        posted++;
-        recordPost('x');
-        console.log(`    ✅ Posted → ${xResult.tweetUrl}`);
+        if (xResult.tweetUrl) { posted++; recordPost('x'); }
+        console.log(xResult.tweetUrl ? `    ✅ Posted → ${xResult.tweetUrl}` : '    ⚠️ Post submitted but permalink unverified; marked Needs URL Review');
       } else {
         await savePlatformColumnResult(row.rowIndex, 'X', {
           url: '',
@@ -618,12 +607,10 @@ async function postToIgAccount(accountName: string, imagePath: string, caption: 
 }
 
 export async function runInstagramBatch(batchNum: number = 1, rowsOverride?: SheetRow[]): Promise<void> {
-  // requireImage: pick image rows while selecting (before: first 15 unposted rows, then keep the few with an image)
-  const allRows = rowsOverride ?? await getRowsNeedingPlatformColumn('Instagram', 15, { requireImage: true });
-  const rows = allRows.filter(r => (r.imagesUrl || '').trim());
+  const rows = rowsOverride ?? await getRowsNeedingPlatformColumn('Instagram', 15);
 
   if (rows.length === 0) {
-    console.log('[INSTAGRAM BATCH] No rows with an image available');
+    console.log('[INSTAGRAM BATCH] No rows available');
     return;
   }
 
@@ -633,22 +620,18 @@ export async function runInstagramBatch(batchNum: number = 1, rowsOverride?: She
   let posted = 0;
 
   for (const row of rows) {
-    const imagePath = (row.imagesUrl || '').trim();
-    // Sheet content is only reused if it is already a clean post (no URL);
-    // otherwise generate via the API like X — post text + hashtags, no URL.
     let caption = (row.instagramPost || '').trim();
     try {
       console.log(`  Processing: ${row.title.slice(0, 60)}`);
-      if (!caption || /https?:\/\//i.test(caption)) {
-        console.log(`    ℹ️  No clean sheet caption — generating Instagram post`);
-        try {
-          caption = await generateInstagramPost({ url: row.targetUrl, title: row.title, marketValue: row.marketValue });
-        } catch (genErr: any) {
-          console.log(`    ⏭ Skipping — generation failed: ${genErr.message}`);
-          continue;
-        }
-        if (!caption?.trim()) { console.log(`    ⏭ Skipping — generated content empty`); continue; }
+      if (!caption) {
+        console.log(`    ⏭ Skipping — Instagram Post is empty in row ${row.rowIndex}`);
+        continue;
       }
+      if (!((row.socialPostImagePath || '').trim() && fs.existsSync(row.socialPostImagePath!)) && !(row.imagesUrl || '').trim()) {
+        console.log(`    ⏭ Skipping — Instagram row ${row.rowIndex} has caption but no existing image`);
+        continue;
+      }
+      const imagePath = await ensureApprovedSocialImage(row, 'instagram');
       const result = await postToIgAccount(row.name, imagePath, caption);
 
       if (result.success) {
@@ -704,39 +687,25 @@ export async function runFbBatch(batchNum: number = 1, rowsOverride?: SheetRow[]
     try {
       console.log(`\n  Processing: ${row.title.slice(0, 60)}`);
 
-      // Use sheet content if available, otherwise generate — but never
-      // regenerate when FB Status already says "Generated" (content was
-      // prepared ahead of time by the standalone generate script).
       let fbPost = row.fbPost?.trim() || '';
-      const fbAlreadyGenerated = (row.fbStatus || '').trim().toLowerCase() === 'generated';
       if (!fbPost) {
-        if (fbAlreadyGenerated) {
-          console.log(`    ⏭ Skipping — FB Status is "Generated" but FB Post is empty (row ${row.rowIndex})`);
-          continue;
-        }
-        console.log(`    ℹ️  No sheet content — generating FB post for: ${row.title.slice(0, 50)}`);
-        try {
-          fbPost = await generateFbPost({ url: row.targetUrl, title: row.title, seoRanking: 999, priority: row.priority ?? 'P3' });
-        } catch (genErr: any) {
-          console.log(`    ⏭ Skipping — generation failed: ${genErr.message}`);
-          continue;
-        }
-        if (!fbPost?.trim()) { console.log(`    ⏭ Skipping — generated content empty`); continue; }
+        console.log(`    ⏭ Skipping — FB Post is empty in row ${row.rowIndex}`);
+        continue;
       } else if (fbPost.length > MAX_POST_LENGTH || hasUnfilledPlaceholder(fbPost)) {
-        console.log(`    ⚠️  Sanity: sheet FB post ${hasUnfilledPlaceholder(fbPost) ? 'has an unfilled placeholder' : `is ${fbPost.length} chars (over ${MAX_POST_LENGTH})`} — regenerating`);
-        try {
-          fbPost = await generateFbPost({ url: row.targetUrl, title: row.title, seoRanking: 999, priority: row.priority ?? 'P3' });
-        } catch (genErr: any) {
-          console.log(`    ⏭ Skipping — regeneration failed: ${genErr.message}`);
-          continue;
-        }
-        if (!fbPost?.trim()) { console.log(`    ⏭ Skipping — regenerated content empty`); continue; }
+        console.log(`    ⏭ Skipping — existing FB Post is invalid in row ${row.rowIndex}`);
+        continue;
       }
       row.fbPost = fbPost;
 
+      if (!((row.socialPostImagePath || '').trim() && fs.existsSync(row.socialPostImagePath!)) && !(row.imagesUrl || '').trim()) {
+        console.log(`    ⏭ Skipping — Facebook row ${row.rowIndex} has no existing image`);
+        continue;
+      }
+
       // 3. Post to FB
       console.log(`    Posting to FB (account: ${row.name})...`);
-      const postResult = await postToFbAccount(row.name, fbPost);
+      const imagePath = await ensureApprovedSocialImage(row, 'facebook');
+      const postResult = await postToFbAccount(row.name, fbPost, imagePath);
 
       if (postResult.success) {
         fbPost = postResult.postText || fbPost;
@@ -786,7 +755,7 @@ export async function runFbBatch(batchNum: number = 1, rowsOverride?: SheetRow[]
 }
 
 // Helper: Post to single FB account
-async function postToFbAccount(accountName: string, postText: string): Promise<{
+async function postToFbAccount(accountName: string, postText: string, imagePath: string): Promise<{
   success: boolean;
   postUrl?: string;
   postText?: string;
@@ -803,7 +772,7 @@ async function postToFbAccount(accountName: string, postText: string): Promise<{
     }
 
     const postResult = await withTimeout(
-      executeBrowserTool('post_facebook', { nickname: accountName, postText }),
+      executeBrowserTool('post_facebook', { nickname: accountName, postText, imagePath }),
       2 * 60 * 1000, `FB post:${accountName}`,
       () => closeFbSession(accountName)
     );
@@ -830,7 +799,7 @@ function removeTumblrHashtags(text: string): string {
     .trim();
 }
 
-async function postToTumblrAccount(accountName: string, postText: string, targetUrl: string): Promise<{
+async function postToTumblrAccount(accountName: string, postText: string, targetUrl: string, title: string): Promise<{
   success: boolean;
   postUrl?: string;
   error?: string;
@@ -840,7 +809,7 @@ async function postToTumblrAccount(accountName: string, postText: string, target
     if (!loginResult.success) {
       return { success: false, error: loginResult.error || 'Tumblr login failed' };
     }
-    const postResult = await executeBrowserTool('post_tumblr', { postText, targetUrl });
+    const postResult = await executeBrowserTool('post_tumblr', { postText, targetUrl, title });
     return {
       success: postResult.success ?? false,
       postUrl: postResult.postUrl,
@@ -891,7 +860,7 @@ export async function runTumblrBatch(batchNum: number = 1, rowsOverride?: SheetR
       row.tumblrPost = tumblrPost;
 
       console.log(`    Posting to Tumblr (account: ${row.name})...`);
-      const postResult = await postToTumblrAccount(row.name, tumblrPost, row.targetUrl);
+      const postResult = await postToTumblrAccount(row.name, tumblrPost, row.targetUrl, row.title);
 
       if (postResult.success) {
         await saveTumblrBatchResult(row, {
@@ -1610,33 +1579,13 @@ export async function runLiBatch(options?: { manual?: boolean }, batchNum: numbe
     try {
       console.log(`\n  Processing: ${row.title.slice(0, 60)}`);
 
-      // Use sheet content if available, otherwise generate — but never
-      // regenerate when LinkedIn Status already says "Generated" (content
-      // was prepared ahead of time by the standalone generate script).
       let liPost = row.linkedinPost?.trim() || '';
-      const liAlreadyGenerated = (row.linkedinStatus || '').trim().toLowerCase() === 'generated';
       if (!liPost) {
-        if (liAlreadyGenerated) {
-          console.log(`    ⏭ Skipping — LinkedIn Status is "Generated" but LinkedIn Post is empty (row ${row.rowIndex})`);
-          continue;
-        }
-        console.log(`    ℹ️  No sheet content — generating LI post for: ${row.title.slice(0, 50)}`);
-        try {
-          liPost = await generateLiPost({ url: row.targetUrl, title: row.title, seoRanking: 999, priority: row.priority ?? 'P3' });
-        } catch (genErr: any) {
-          console.log(`    ⏭ Skipping — generation failed: ${genErr.message}`);
-          continue;
-        }
-        if (!liPost?.trim()) { console.log(`    ⏭ Skipping — generated content empty`); continue; }
+        console.log(`    ⏭ Skipping — LinkedIn Post is empty in row ${row.rowIndex}`);
+        continue;
       } else if (liPost.length > MAX_POST_LENGTH || hasUnfilledPlaceholder(liPost)) {
-        console.log(`    ⚠️  Sanity: sheet LI post ${hasUnfilledPlaceholder(liPost) ? 'has an unfilled placeholder' : `is ${liPost.length} chars (over ${MAX_POST_LENGTH})`} — regenerating`);
-        try {
-          liPost = await generateLiPost({ url: row.targetUrl, title: row.title, seoRanking: 999, priority: row.priority ?? 'P3' });
-        } catch (genErr: any) {
-          console.log(`    ⏭ Skipping — regeneration failed: ${genErr.message}`);
-          continue;
-        }
-        if (!liPost?.trim()) { console.log(`    ⏭ Skipping — regenerated content empty`); continue; }
+        console.log(`    ⏭ Skipping — existing LinkedIn Post is invalid in row ${row.rowIndex}`);
+        continue;
       }
       row.linkedinPost = liPost;
 
@@ -1644,15 +1593,15 @@ export async function runLiBatch(options?: { manual?: boolean }, batchNum: numbe
       liPost = injectUTM(liPost, UTM_PARAMS.LinkedIn);
       row.linkedinPost = liPost;
 
-      // 4. Post to LI — prefer the 7-slide carousel PDF (column H /
-      // "7Slide") when it's there; if that's blank, fall back to the
-      // single cover image in "Images URL" (same column X's own image
-      // posting reads); only fall back to a plain text post if neither
-      // exists. All three write their result URL to the same place either
-      // way — normal → its own dedicated LinkedIn columns (as always),
-      // either image path → the "LinkedinCarousel" column (F).
+      // Preserve the existing LinkedIn PDF carousel from 7Slide or Images URL.
+      // Only non-PDF rows receive a newly generated approved single image.
       const sevenSlidePath = (row.sevenSlide || '').trim();
-      const imagePath = sevenSlidePath || (row.imagesUrl || '').trim();
+      const currentMedia = (row.imagesUrl || '').trim();
+      if (!sevenSlidePath && !currentMedia && !((row.socialPostImagePath || '').trim() && fs.existsSync(row.socialPostImagePath!))) {
+        console.log(`    ⏭ Skipping — LinkedIn row ${row.rowIndex} has no existing PDF or image`);
+        continue;
+      }
+      const imagePath = sevenSlidePath || (await isPdfMedia(currentMedia) ? currentMedia : await ensureApprovedSocialImage(row, 'linkedin'));
       console.log(`    Posting to LI (account: ${row.name})${imagePath ? ' [IMAGE]' : ''}...`);
       const postResult = imagePath
         ? await postToLiAccountImage(row.name, liPost, imagePath, row.title)
@@ -1822,7 +1771,14 @@ export async function runMediumBatch(batchNum: number = 1, rowsOverride?: SheetR
       console.log(`    Posting to Medium (account: ${mediumNickname})...`);
       const postResult = await postToMediumAccount(mediumNickname, row.title || '', mediumPost);
 
-      if (postResult.success) {
+      if (row.sheetType === 'platformContent') {
+        // Row came from the "Platform Content" tab: URL + status go back to that tab.
+        await savePlatformContentResult('medium', row.rowIndex, postResult.success
+          ? { url: postResult.postUrl || '', status: 'Posted' }
+          : { status: 'Failed', error: postResult.error });
+        if (postResult.success) { recordPost('medium'); console.log(`    ✅ Posted → ${postResult.postUrl}`); posted++; }
+        else { console.log(`    ❌ Failed: ${postResult.error}`); failed++; }
+      } else if (postResult.success) {
 
         await saveMediumBatchResult(row, {
           mediumPost,
@@ -1841,7 +1797,7 @@ export async function runMediumBatch(batchNum: number = 1, rowsOverride?: SheetR
           mediumBatch: row.mediumBatch || '',  // Keep existing batch, don't assign new one
           mediumError: postResult.error,
         });
-        await unclaimGroupRow(row.rowIndex, row.sheetType === 'pool' ? 'pool' : 'newLogic').catch(() => {});
+        if (!row.platformSheetKey) await unclaimGroupRow(row.rowIndex, row.sheetType === 'pool' ? 'pool' : 'newLogic').catch(() => {});
         console.log(`    ❌ Failed: ${postResult.error} — row unclaimed for retry`);
         failed++;
       }
@@ -1852,6 +1808,9 @@ export async function runMediumBatch(batchNum: number = 1, rowsOverride?: SheetR
       await applyFix(kbEntry, { platform: 'medium', accountName: row.newName, rowIndex: row.rowIndex });
       console.error(`  ❌ Row ${row.rowIndex} [${kbEntry.classification}]: ${err.message}`);
       try {
+        if (row.sheetType === 'platformContent') {
+          await savePlatformContentResult('medium', row.rowIndex, { status: 'Error', error: err.message });
+        } else {
         await saveMediumBatchResult(row, {
           mediumPost: row.mediumPost || '',
           mediumPostUrl: '',
@@ -1859,7 +1818,8 @@ export async function runMediumBatch(batchNum: number = 1, rowsOverride?: SheetR
           mediumBatch: row.mediumBatch || '',  // Keep existing batch, don't assign new one
           mediumError: err.message,
         });
-        await unclaimGroupRow(row.rowIndex, row.sheetType === 'pool' ? 'pool' : 'newLogic').catch(() => {});
+        if (!row.platformSheetKey) await unclaimGroupRow(row.rowIndex, row.sheetType === 'pool' ? 'pool' : 'newLogic').catch(() => {});
+        }
       } catch (saveErr: any) {
         console.error(`  ⚠️ Row ${row.rowIndex} SHEET SAVE ALSO FAILED: ${saveErr.message}`);
       }
@@ -2305,7 +2265,9 @@ export async function runLinkedinPulseBatch(batchNum: number = 1, rowsOverride?:
         );
 
         if (postResult.success) {
-          await saveSlotResult(row.rowIndex, 2, 'LinkedIn Pulse', {
+          if (row.sheetType === 'platformContent') {
+            await savePlatformContentResult('linkedinPulse', row.rowIndex, { url: postResult.postUrl || '', status: 'Posted' });
+          } else await saveSlotResult(row.rowIndex, 2, 'LinkedIn Pulse', {
             url: postResult.postUrl || '',
             status: 'Posted',
             batch: batchLabel,
@@ -2313,6 +2275,10 @@ export async function runLinkedinPulseBatch(batchNum: number = 1, rowsOverride?:
           recordPost('linkedinpulse');
           console.log(`      ✅ Posted → ${postResult.postUrl}`);
           posted++;
+        } else if (row.sheetType === 'platformContent') {
+          await savePlatformContentResult('linkedinPulse', row.rowIndex, { status: 'Failed', error: postResult.error });
+          console.log(`      ❌ Failed: ${postResult.error}`);
+          failed++;
         } else {
           await saveSlotResult(row.rowIndex, 2, 'LinkedIn Pulse', {
             url: '',
@@ -2330,7 +2296,9 @@ export async function runLinkedinPulseBatch(batchNum: number = 1, rowsOverride?:
         await applyFix(kbEntry, { platform: 'linkedin', accountName: row.name, rowIndex: row.rowIndex });
         console.error(`      ❌ Row ${row.rowIndex} [${kbEntry.classification}]: ${err.message}`);
         try {
-          await saveSlotResult(row.rowIndex, 2, 'LinkedIn Pulse', {
+          if (row.sheetType === 'platformContent') {
+            await savePlatformContentResult('linkedinPulse', row.rowIndex, { status: 'Error', error: err.message });
+          } else await saveSlotResult(row.rowIndex, 2, 'LinkedIn Pulse', {
             url: '',
             status: 'Error',
             batch: batchLabel,
@@ -2615,23 +2583,29 @@ export async function runBloggerBatch(batchNum: number = 1, rowsOverride?: Sheet
         content += `\n\n<p><a href="${row.targetUrl}">Read the full report on Ken Research</a></p>`;
       }
       const r = await postToBloggerAccount(row.name, title, content);
+      const fromPC = row.sheetType === 'platformContent';
       if (r.success) {
-        await saveSlotResult(row.rowIndex, 1, 'Blogger', { url: r.postUrl || '', status: 'Posted', batch: batchLabel });
+        if (fromPC) await savePlatformContentResult('blogger', row.rowIndex, { url: r.postUrl || '', status: 'Posted' });
+        else await saveSlotResult(row.rowIndex, 1, 'Blogger', { url: r.postUrl || '', status: 'Posted', batch: batchLabel });
         recordPost('blogger');
         console.log(`    ✅ Posted → ${r.postUrl}`);
         posted++;
       } else {
-        await saveSlotResult(row.rowIndex, 1, 'Blogger', { url: '', status: 'Failed', batch: batchLabel, error: r.error });
+        if (fromPC) await savePlatformContentResult('blogger', row.rowIndex, { status: 'Failed', error: r.error });
+        else await saveSlotResult(row.rowIndex, 1, 'Blogger', { url: '', status: 'Failed', batch: batchLabel, error: r.error });
         failed++;
       }
     } catch (err: any) {
       console.error(`  ❌ Row ${row.rowIndex}: ${err.message}`);
-      try { await saveSlotResult(row.rowIndex, 1, 'Blogger', { url: '', status: 'Error', batch: batchLabel, error: err.message }); } catch {}
+      try {
+        if (row.sheetType === 'platformContent') await savePlatformContentResult('blogger', row.rowIndex, { status: 'Error', error: err.message });
+        else await saveSlotResult(row.rowIndex, 1, 'Blogger', { url: '', status: 'Error', batch: batchLabel, error: err.message });
+      } catch {}
       failed++;
     }
     // Always advance progress regardless of success/failure so we never re-pick same rows
     // (skip when posting from Content Pool — pool rowIndex values are on a different sheet)
-    if (!rowsOverride) {
+    if (!rowsOverride && row.sheetType !== 'platformContent' && !row.platformSheetKey) {
       try {
         const prog = getBlogRowProgress();
         if (row.rowIndex > (prog.blogger || 0)) {
@@ -2657,7 +2631,8 @@ export async function runHackmdBatch(batchNum: number = 1, rowsOverride?: SheetR
   }
 
   const batchLabel = `Batch ${batchNum}`;
-  const BATCH_DEADLINE = Date.now() + 5 * 60 * 1000; // 5-minute hard limit (API-only, fast)
+  // API posting is fast (5 min); browser posting is ~1-2 min per post (login + editor + publish).
+  const BATCH_DEADLINE = Date.now() + (hackmdPostMode() === 'api' ? 5 : 30) * 60 * 1000;
 
   console.log(`\n[HACKMD BATCH] Starting ${batchLabel}...`);
   console.log(`  Found ${rows.length} rows ready for HackMD posting`);
@@ -2679,7 +2654,9 @@ export async function runHackmdBatch(batchNum: number = 1, rowsOverride?: SheetR
       const postResult = await postToHackmdAccount(row.title || '', hackmdContent, row.name, row.description || '');
 
       if (postResult.success) {
-        await saveSlotResult(row.rowIndex, 3, 'HackMD', {
+        if (row.sheetType === 'platformContent') {
+          await savePlatformContentResult('hackmd', row.rowIndex, { url: postResult.postUrl || '', status: 'Posted' });
+        } else await saveSlotResult(row.rowIndex, 3, 'HackMD', {
           url: postResult.postUrl || '',
           status: 'Posted',
           batch: batchLabel,
@@ -2687,6 +2664,10 @@ export async function runHackmdBatch(batchNum: number = 1, rowsOverride?: SheetR
         recordPost('hackmd');
         console.log(`    ✅ Posted → ${postResult.postUrl}`);
         posted++;
+      } else if (row.sheetType === 'platformContent') {
+        await savePlatformContentResult('hackmd', row.rowIndex, { status: 'Failed', error: postResult.error });
+        console.log(`    ❌ Failed: ${postResult.error}`);
+        failed++;
       } else {
         await saveSlotResult(row.rowIndex, 3, 'HackMD', {
           url: '',
@@ -2704,7 +2685,9 @@ export async function runHackmdBatch(batchNum: number = 1, rowsOverride?: SheetR
       await applyFix(kbEntry, { platform: 'hackmd', accountName: row.name, rowIndex: row.rowIndex });
       console.error(`  ❌ Row ${row.rowIndex} [${kbEntry.classification}]: ${err.message}`);
       try {
-        await saveSlotResult(row.rowIndex, 3, 'HackMD', {
+        if (row.sheetType === 'platformContent') {
+          await savePlatformContentResult('hackmd', row.rowIndex, { status: 'Error', error: err.message });
+        } else await saveSlotResult(row.rowIndex, 3, 'HackMD', {
           url: '',
           status: 'Error',
           batch: batchLabel,
@@ -2781,15 +2764,45 @@ async function postToHackmdAccount(
   accountName?: string,
   _description?: string
 ): Promise<{ success: boolean; postUrl?: string; error?: string }> {
-  try {
-    const apiKey = getHackMDApiKey(accountName);
-    if (!apiKey) {
-      return { success: false, error: `No HackMD API key for account: ${accountName || 'unknown'}` };
+  // Posting is done in the browser (Playwright, saved per-account session) since
+  // 2026-11-26. HACKMD_POST_MODE=api in .env goes back to the HackMD REST API.
+  if (hackmdPostMode() === 'api') {
+    try {
+      const apiKey = getHackMDApiKey(accountName);
+      if (!apiKey) {
+        return { success: false, error: `No HackMD API key for account: ${accountName || 'unknown'}` };
+      }
+      return await postToHackMDApi(apiKey, title, htmlContent);
+    } catch (err: any) {
+      return { success: false, error: err.message };
     }
-    return await postToHackMDApi(apiKey, title, htmlContent);
-  } catch (err: any) {
-    return { success: false, error: err.message };
   }
+
+  // One retry for a flaky editor step. NEVER retried once publishing has started:
+  // a second attempt after "agree and publish" / "read permalink" could create a duplicate note.
+  let lastError = 'unknown error';
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    try {
+      const page = await loginToHackMD({ nickname: accountName });
+      try {
+        const r = await postToHackMDV2(page, title, htmlContent, _description);
+        return { success: true, postUrl: r.postUrl };
+      } finally {
+        await closeHackMDBrowser().catch(() => {});
+      }
+    } catch (err: any) {
+      await closeHackMDBrowser().catch(() => {});
+      lastError = err.message;
+      const publishStarted = /step "(agree and publish|read permalink)"/.test(lastError);
+      if (publishStarted || attempt === 2) break;
+      console.warn(`    ⚠️ HackMD attempt ${attempt} failed (${lastError.slice(0, 120)}) — retrying once`);
+    }
+  }
+  return { success: false, error: lastError };
+}
+
+export function hackmdPostMode(): 'browser' | 'api' {
+  return (process.env.HACKMD_POST_MODE ?? 'browser').trim().toLowerCase() === 'api' ? 'api' : 'browser';
 }
 
 function getHackMDApiKey(nickname?: string): string | null {
@@ -3429,12 +3442,12 @@ const SOCIAL_PLATFORMS = ['x', 'facebook', 'linkedin'];
 // LinkedIn read 'social'. Getting this wrong silently fails column lookups
 // rather than erroring clearly, so keep this map in sync with sheets.ts
 // whenever a platform's picker function changes sheets.
-const RETRY_ROW_SHEET_TYPE: Record<string, 'social' | 'blog' | 'newLogic'> = {
-  x: 'social', facebook: 'social', linkedin: 'social',
-  googlesite: 'newLogic', medium: 'newLogic', linkmate: 'newLogic', devto: 'newLogic',
-  'linkedin-pulse': 'newLogic', calisthenics: 'newLogic', wordpress: 'newLogic',
-  blogger: 'newLogic', hackmd: 'newLogic', notion: 'newLogic', velog: 'newLogic',
-  coda: 'newLogic',
+const RETRY_ROW_SHEET_TYPE: Record<string, any> = {
+  x: 'x', facebook: 'facebook', linkedin: 'linkedin',
+  googlesite: 'googleSites', medium: 'medium', linkmate: 'linkmate', devto: 'newLogic',
+  'linkedin-pulse': 'linkedinPulse', calisthenics: 'newLogic', wordpress: 'newLogic',
+  blogger: 'blogger', hackmd: 'hackmd', notion: 'notion', velog: 'velog',
+  coda: 'coda', note: 'note', mataroa: 'mataroa',
   substack: 'blog', naver: 'blog', paragraph: 'blog',
 };
 
@@ -3589,17 +3602,16 @@ export async function runRetryRow(rowIndex: number, platform: string): Promise<v
         break;
       }
       case 'x': {
-        let tweet = row.xPost?.trim() || '';
-        if (!tweet) tweet = await generateTweet({ url: row.targetUrl, title: row.title, seoRanking: 999, priority: row.priority ?? 'P3', marketValue: row.marketValue });
-        if (!tweet?.trim()) { console.log('⏭ Skipping — no content'); break; }
-        let r = await runXAgent({ tweetText: tweet, accountHandle: row.name });
-        // Same over-limit retry as runXBatch above.
-        const overLimitMatch = /^TWEET_OVER_LIMIT:(\d+)$/.exec(r.error ?? '');
-        if (!r.success && overLimitMatch) {
-          const excess = parseInt(overLimitMatch[1], 10);
-          console.log(`⚠️  Tweet was ${excess} chars over X's limit — regenerating shorter and retrying...`);
-          tweet = await generateTweet({ url: row.targetUrl, title: row.title, seoRanking: 999, priority: row.priority ?? 'P3', marketValue: row.marketValue, overLimitBy: excess });
-          r = await runXAgent({ tweetText: tweet, accountHandle: row.name });
+        const tweet = row.xPost?.trim() || '';
+        if (!tweet) { console.log('⏭ Skipping — X Post is empty'); break; }
+        const imagePath = row.socialPostImagePath?.trim() && fs.existsSync(row.socialPostImagePath)
+          ? row.socialPostImagePath.trim()
+          : row.imagesUrl?.trim();
+        if (!imagePath) { console.log('⏭ Skipping — existing X image is missing'); break; }
+        const r = await runXAgent({ tweetText: tweet, accountHandle: row.name, imagePath });
+        if (!r.success && r.error?.startsWith('X_SESSION_NOT_AUTHENTICATED:')) {
+          console.log(`⏭ Skipping ${row.name}: saved X Chrome profile is not logged in`);
+          break;
         }
         await savePlatformColumnResult(row.rowIndex, 'X', { url: r.tweetUrl || '', status: r.success ? 'Posted' : 'Failed', error: r.error || '', batch: label, post: tweet });
         console.log(r.success ? `✅ Posted → ${r.tweetUrl}` : `❌ Failed: ${r.error}`);
@@ -3607,15 +3619,10 @@ export async function runRetryRow(rowIndex: number, platform: string): Promise<v
       }
       case 'facebook': {
         let fbPost = row.fbPost?.trim() || '';
-        const fbAlreadyGenerated = (row.fbStatus || '').trim().toLowerCase() === 'generated';
-        if (!fbPost && fbAlreadyGenerated) { console.log(`⏭ Skipping — FB Status is "Generated" but FB Post is empty (row ${row.rowIndex})`); break; }
-        if (!fbPost) fbPost = await generateFbPost({ url: row.targetUrl, title: row.title, seoRanking: 1, priority: 'P1' });
-        else if (fbPost.length > MAX_POST_LENGTH || hasUnfilledPlaceholder(fbPost)) {
-          console.log(`⚠️  Sanity: sheet FB post ${hasUnfilledPlaceholder(fbPost) ? 'has an unfilled placeholder' : `is ${fbPost.length} chars (over ${MAX_POST_LENGTH})`} — regenerating`);
-          fbPost = await generateFbPost({ url: row.targetUrl, title: row.title, seoRanking: 1, priority: 'P1' });
-        }
-        if (!fbPost?.trim()) { console.log('⏭ Skipping — no content'); break; }
-        const r = await postToFbAccount(row.name, fbPost);
+        if (!fbPost || fbPost.length > MAX_POST_LENGTH || hasUnfilledPlaceholder(fbPost)) { console.log('⏭ Skipping — no valid existing Facebook Post'); break; }
+        if (!((row.socialPostImagePath || '').trim() && fs.existsSync(row.socialPostImagePath!)) && !(row.imagesUrl || '').trim()) { console.log('⏭ Skipping — no existing Facebook image'); break; }
+        const imagePath = await ensureApprovedSocialImage(row, 'facebook');
+        const r = await postToFbAccount(row.name, fbPost, imagePath);
         fbPost = r.postText || fbPost;
         await saveFbBatchResult(row, { fbPost, fbPostUrl: r.postUrl || '', fbStatus: r.success ? 'Posted' : 'Failed', fbBatch: label, fbError: r.error });
         console.log(r.success ? `✅ Posted → ${r.postUrl}` : `❌ Failed: ${r.error}`);
@@ -3623,16 +3630,11 @@ export async function runRetryRow(rowIndex: number, platform: string): Promise<v
       }
       case 'linkedin': {
         let liPost = row.linkedinPost?.trim() || '';
-        const liAlreadyGenerated = (row.linkedinStatus || '').trim().toLowerCase() === 'generated';
-        if (!liPost && liAlreadyGenerated) { console.log(`⏭ Skipping — LinkedIn Status is "Generated" but LinkedIn Post is empty (row ${row.rowIndex})`); break; }
-        if (!liPost) liPost = await generateLiPost({ url: row.targetUrl, title: row.title, seoRanking: 1, priority: 'P1' });
-        else if (liPost.length > MAX_POST_LENGTH || hasUnfilledPlaceholder(liPost)) {
-          console.log(`⚠️  Sanity: sheet LI post ${hasUnfilledPlaceholder(liPost) ? 'has an unfilled placeholder' : `is ${liPost.length} chars (over ${MAX_POST_LENGTH})`} — regenerating`);
-          liPost = await generateLiPost({ url: row.targetUrl, title: row.title, seoRanking: 1, priority: 'P1' });
-        }
-        if (!liPost?.trim()) { console.log('⏭ Skipping — no content'); break; }
+        if (!liPost || liPost.length > MAX_POST_LENGTH || hasUnfilledPlaceholder(liPost)) { console.log('⏭ Skipping — no valid existing LinkedIn Post'); break; }
         // Same 7Slide -> Images URL -> text fallback as runLiBatch above.
-        const liImagePath = (row.sevenSlide || '').trim() || (row.imagesUrl || '').trim();
+        const existingMedia = (row.imagesUrl || '').trim();
+        if (!(row.sevenSlide || '').trim() && !existingMedia && !((row.socialPostImagePath || '').trim() && fs.existsSync(row.socialPostImagePath!))) { console.log('⏭ Skipping — no existing LinkedIn PDF or image'); break; }
+        const liImagePath = (row.sevenSlide || '').trim() || (await isPdfMedia(existingMedia) ? existingMedia : await ensureApprovedSocialImage(row, 'linkedin'));
         const r = liImagePath
           ? await postToLiAccountImage(row.name, liPost, liImagePath, row.title)
           : await postToLiAccount(row.name, liPost);
@@ -3710,12 +3712,9 @@ export async function saveMediumSession(nickname: string): Promise<void> {
   try {
     console.log(`\n📝 Saving Medium session for: ${nickname}\n`);
 
-    const loginResult = await executeBrowserTool('login_medium', { nickname });
-
-    if (!loginResult.success) {
-      console.error(`❌ Failed to login: ${loginResult.error}`);
-      return;
-    }
+    const { loginToMedium, closeMediumBrowser } = await import('../browser/medium/login.js');
+    await loginToMedium({ nickname, manualLogin: true });
+    await closeMediumBrowser();
 
     console.log(`✅ Login successful — cookies saved to .sessions/medium/`);
     console.log(`\n✅ Session saved. You can now run Medium batches without re-login.\n`);

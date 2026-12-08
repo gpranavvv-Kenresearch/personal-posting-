@@ -26,7 +26,7 @@ if (!fromRow || !toRow || fromRow > toRow) {
   for (let i = fromRow; i <= toRow; i++) {
     console.log(`\n──── Row ${i} (${i - fromRow + 1}/${toRow - fromRow + 1}) ────`);
 
-    const row = await getSheetRowByIndex(i, 'blog');
+    const row = await getSheetRowByIndex(i, 'notion');
     if (!row) {
       console.warn(`⚠️  Row ${i} not found — skipping`);
       skipped++;

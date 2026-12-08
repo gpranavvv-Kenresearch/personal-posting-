@@ -1,12 +1,16 @@
 import { Page } from 'playwright';
 import { humanDelay, pasteTextPlain } from '../stagehand.js';
 import { preparePlainSocialPost } from '../../utils/socialText.js';
+import fs from 'node:fs';
+import path from 'node:path';
 import 'dotenv/config';
 
 export async function postToFacebook(
   page: Page,
   postText: string,
+  imagePath: string,
 ): Promise<{ success: true; postUrl: string; postText: string; postedAt: Date }> {
+  if (!imagePath || !fs.existsSync(imagePath)) throw new Error(`Facebook approved image not found: ${imagePath}`);
   const cleanPostText = preparePlainSocialPost(postText);
   if (cleanPostText !== postText.trim()) {
     console.log('   Removed markdown bold markers before posting to Facebook');
@@ -53,6 +57,30 @@ export async function postToFacebook(
 
   await page.keyboard.press('Enter');
   await humanDelay(800, 1200);
+
+  console.log('   Attaching approved social image...');
+  const absoluteImagePath = path.resolve(imagePath);
+  let attached = false;
+  for (const selector of ['[role="dialog"] input[type="file"][accept*="image"]', 'input[type="file"][accept*="image"]']) {
+    try {
+      await page.waitForSelector(selector, { state: 'attached', timeout: 2500 });
+      await page.locator(selector).last().setInputFiles(absoluteImagePath);
+      attached = true;
+      break;
+    } catch { /* try the next file input */ }
+  }
+  if (!attached) {
+    const photoButton = page.getByRole('button', { name: /Photo\/video|Add photo/i }).last();
+    await photoButton.waitFor({ state: 'visible', timeout: 8000 });
+    const [chooser] = await Promise.all([
+      page.waitForEvent('filechooser', { timeout: 8000 }),
+      photoButton.click(),
+    ]);
+    await chooser.setFiles(absoluteImagePath);
+    attached = true;
+  }
+  if (!attached) throw new Error('Facebook image could not be attached; post was not published');
+  await humanDelay(2200, 3500);
 
   // Click the Post button inside the dialog — try multiple selectors
   console.log('   Clicking Post...');

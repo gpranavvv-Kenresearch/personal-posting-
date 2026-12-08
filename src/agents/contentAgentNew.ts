@@ -264,6 +264,7 @@ const NETWORK_OUTAGE_RETRIES = 2;
 const NETWORK_OUTAGE_RETRY_DELAY_MS = 8000;
 
 async function callLLM(prompt: string, maxTokens = 512): Promise<string> {
+  throw new Error('Content generation is disabled: post existing sheet content only');
   // Flattened but tier-ordered: every Groq key, then every OpenRouter key,
   // then every NVIDIA key. Shuffling only happens WITHIN each tier (done in
   // buildGroqPool/buildOpenRouterPool/buildNvidiaPool) — tiers themselves are

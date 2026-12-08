@@ -240,15 +240,17 @@ export function slotConcurrencyDescription(): string {
     : 'SLOT_CONCURRENCY not set: batches overlap whenever one runs past the next slot (old behaviour)';
 }
 
-async function runSlotNow(slot: DailySlot, opts: { catchUp?: boolean } = {}): Promise<boolean> {
-  if (ledgerHas(slot.label)) return false;
+/** `force` runs the slot even if the ledger already has it today (used by the
+ * start-on-demand sequence in scheduler-new.ts); `tag` is only the log label. */
+export async function runSlotNow(slot: DailySlot, opts: { catchUp?: boolean; force?: boolean; tag?: string } = {}): Promise<boolean> {
+  if (!opts.force && ledgerHas(slot.label)) return false;
   const attempts = (readLedger().slots[slot.label]?.attempts ?? 0) + 1;
   ledgerMark(slot.label, {
     status: 'running', startedAt: new Date().toISOString(), catchUp: !!opts.catchUp, pid: process.pid,
     attempts, watchdog: false, error: undefined, endedAt: undefined,
   });
-  const tag = opts.catchUp ? 'CATCH-UP' : 'CRON';
-  console.log(`\n[${nowIstString()}] ▶ ${slot.label}  (${tag}, scheduled ${slot.time} IST${attempts > 1 ? `, attempt ${attempts}` : ''})`);
+  const tag = opts.tag ?? (opts.catchUp ? 'CATCH-UP' : 'CRON');
+  console.log(`\n[${nowIstString()}] ▶ ${slot.label}  (${tag}${opts.tag ? '' : `, scheduled ${slot.time} IST`}${attempts > 1 ? `, attempt ${attempts}` : ''})`);
   try {
     // In-process slots (cheap, no browser) skip the watchdog.
     if (slot.noWatchdog) await slot.run();

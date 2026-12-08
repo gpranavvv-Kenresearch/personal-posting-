@@ -41,7 +41,13 @@
 import fs from 'node:fs';
 import { tx, nowIso, type DB } from '../db.js';
 
-export type ManualImportSource = 'ga4-manual' | 'gsc-manual';
+/**
+ * 'ga4-automation' is a GA4 export filtered to our automation campaign
+ * (utm_campaign=automation). It is kept apart from 'ga4-manual' (all traffic)
+ * so the two never overwrite each other, and scoring does not read it, so the
+ * same visits are never counted twice.
+ */
+export type ManualImportSource = 'ga4-manual' | 'gsc-manual' | 'ga4-automation';
 
 export interface ManualImportRow {
   url: string;
@@ -56,6 +62,7 @@ export interface ManualImportRow {
   sessions: number | null;
   users: number | null;
   engaged_sessions: number | null;
+  conversions: number | null; // GA4 key events (lead proxy)
 }
 
 export interface ManualImportResult {
@@ -75,6 +82,7 @@ const HEADER_ALIASES: Record<string, string[]> = {
   sessions: ['sessions'],
   users: ['users', 'active users'],
   engaged_sessions: ['engaged sessions'],
+  conversions: ['key events', 'key events (lead proxy)'],
 };
 
 /**
@@ -136,7 +144,10 @@ function parseNumber(raw: string | undefined): number | null {
  * UTM-tagged export URL is never silently altered.
  */
 export function normaliseExportUrl(raw: string, domain = 'https://www.kenresearch.com'): string {
-  const trimmed = raw.trim();
+  let trimmed = raw.trim();
+  // A link posted without its "?" ends up in GA4 as "/page&utm_medium=...".
+  // Cut that tail so the row lands on the real page, not a phantom URL.
+  if (!/^https?:\/\//i.test(trimmed) && !trimmed.includes('?')) trimmed = trimmed.replace(/&utm_[^/]*$/i, '');
   if (/^https?:\/\//i.test(trimmed)) return trimmed;
   if (!trimmed.startsWith('/')) return `${domain}/${trimmed}`;
   return `${domain}${trimmed}`;
@@ -148,8 +159,33 @@ export interface ParseManualExportOptions {
   domain?: string;
 }
 
+/**
+ * Real GA4 exports (standard reports and Explorations) open with a preamble:
+ *
+ *   # ----------------------------------------
+ *   # Ken Research - GA4
+ *   # 20261113-20261118
+ *   # ----------------------------------------
+ *   <blank line>
+ *   Landing page,Sessions,...
+ *
+ * Drop leading comment ("#...") and blank rows so the first remaining row is
+ * the real header. GSC exports have no preamble and pass through untouched.
+ */
+export function stripPreamble(table: string[][]): string[][] {
+  let i = 0;
+  while (i < table.length) {
+    const row = table[i]!;
+    const blank = row.every((c) => (c ?? '').trim() === '');
+    const comment = (row[0] ?? '').trim().startsWith('#');
+    if (!blank && !comment) break;
+    i++;
+  }
+  return table.slice(i);
+}
+
 export function parseManualExport(csvText: string, opts: ParseManualExportOptions): ManualImportResult {
-  const table = parseCsv(csvText);
+  const table = stripPreamble(parseCsv(csvText));
   const result: ManualImportResult = {
     rowsParsed: 0, rowsSkipped: 0, rowsWritten: 0, skippedReasons: [], matchedColumns: {},
   };
@@ -192,6 +228,7 @@ export function parseManualExport(csvText: string, opts: ParseManualExportOption
     result.rowsParsed++;
     const rawUrl = cells[urlCol];
     if (!rawUrl || !rawUrl.trim()) { result.rowsSkipped++; result.skippedReasons.push('Row with empty URL/page value.'); continue; }
+    if (rawUrl.trim().toLowerCase() === '(not set)') { result.rowsSkipped++; result.skippedReasons.push('GA4 "(not set)" landing page.'); continue; }
     const url = normaliseExportUrl(rawUrl, opts.domain);
     // GA4/GSC exports are already one-row-per-URL for the selected range;
     // a repeat is almost always a report subtotal/footer row, not real data.
@@ -211,6 +248,7 @@ export function parseManualExport(csvText: string, opts: ParseManualExportOption
       sessions: metricCols.sessions !== undefined ? parseNumber(cells[metricCols.sessions]) : null,
       users: metricCols.users !== undefined ? parseNumber(cells[metricCols.users]) : null,
       engaged_sessions: metricCols.engaged_sessions !== undefined ? parseNumber(cells[metricCols.engaged_sessions]) : null,
+      conversions: metricCols.conversions !== undefined ? parseNumber(cells[metricCols.conversions]) : null,
     });
   }
 
@@ -220,8 +258,8 @@ export function parseManualExport(csvText: string, opts: ParseManualExportOption
 const UPSERT_SQL = `
   INSERT INTO url_performance
     (url, source, metric_date, metric_scope, dimension_value,
-     clicks, impressions, position, ctr, sessions, users, engaged_sessions, collected_at)
-  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+     clicks, impressions, position, ctr, sessions, users, engaged_sessions, conversions, collected_at)
+  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   ON CONFLICT(url, source, metric_date, metric_scope, dimension_value) DO UPDATE SET
     clicks = excluded.clicks,
     impressions = excluded.impressions,
@@ -230,6 +268,7 @@ const UPSERT_SQL = `
     sessions = excluded.sessions,
     users = excluded.users,
     engaged_sessions = excluded.engaged_sessions,
+    conversions = excluded.conversions,
     collected_at = excluded.collected_at
 `;
 
@@ -242,7 +281,7 @@ export function writeManualImportRows(db: DB, rows: ManualImportRow[], collected
     for (const r of rows) {
       stmt.run(
         r.url, r.source, r.metric_date, r.metric_scope, r.dimension_value,
-        r.clicks, r.impressions, r.position, r.ctr, r.sessions, r.users, r.engaged_sessions,
+        r.clicks, r.impressions, r.position, r.ctr, r.sessions, r.users, r.engaged_sessions, r.conversions,
         collectedAt,
       );
       n++;

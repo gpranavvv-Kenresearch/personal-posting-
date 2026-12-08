@@ -26,7 +26,7 @@
 
 import fs from 'fs';
 import path from 'path';
-import { callSerpApi } from '../config/serpApiClient.js';
+import { callSerpApi, getLastSerpProvider } from '../config/serpApiClient.js';
 import { enabled } from './flags.js';
 import { nowIso, startRun, finishRun, type DB } from './db.js';
 
@@ -51,6 +51,56 @@ export interface SerpResponse { organic_results?: SerpResult[]; error?: unknown;
 /** Injectable so tests never touch the network. */
 export type SerpSearcher = (query: string) => Promise<{ response: unknown; provider: string }>;
 
+/**
+ * Platforms checked first by `intel index-check`, in this order; every other
+ * platform follows. Platform keys match published_posts.platform.
+ */
+export const INDEXATION_PRIORITY_PLATFORMS = ['linkedin', 'linkedin-pulse', 'medium', 'hackmd', 'blogger'];
+
+// ── LinkedIn feed URL -> canonical /posts/ URL ───────────────────────────────
+// LinkedIn's robots.txt blocks Google from /feed/update/urn:li:activity:… URLs,
+// so they can never appear in site: results. The page itself carries a
+// <link rel="canonical"> pointing at the indexable /posts/… URL; reading it
+// needs only a plain HTTP GET (no login, no browser). Read-only: nothing is
+// written back to any sheet.
+
+export const LINKEDIN_FEED_RE = /linkedin\.com\/feed\/update\//i;
+
+/** Resolve a URL to its canonical form, or null if that cannot be done safely. */
+export type CanonicalResolver = (url: string) => Promise<string | null>;
+
+const CANONICAL_TAG_RES = [
+  /<link[^>]*\brel=["']canonical["'][^>]*\bhref=["']([^"']+)["']/i,
+  /<link[^>]*\bhref=["']([^"']+)["'][^>]*\brel=["']canonical["']/i,
+];
+
+/** Pure: pull the canonical href out of an HTML string and sanity-check it. */
+export function extractLinkedInCanonical(html: string): string | null {
+  for (const re of CANONICAL_TAG_RES) {
+    const m = re.exec(html);
+    if (!m) continue;
+    const href = m[1].replace(/&amp;/g, '&').trim();
+    // Only accept a real post/article URL. A login wall's canonical is usually
+    // the LinkedIn home page, which must never be mistaken for the post.
+    if (/^https?:\/\/([a-z0-9-]+\.)?linkedin\.com\/(posts|pulse)\//i.test(href)) return href;
+  }
+  return null;
+}
+
+export const resolveLinkedInCanonical: CanonicalResolver = async (url: string) => {
+  try {
+    const resp = await fetch(url, {
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36',
+      },
+      signal: AbortSignal.timeout(15_000),
+    });
+    return extractLinkedInCanonical(await resp.text());
+  } catch {
+    return null;
+  }
+};
+
 export interface CheckIndexationOptions {
   db: DB;
   /** URLs to check. Either plain strings or {url, platform}. */
@@ -63,6 +113,8 @@ export interface CheckIndexationOptions {
   delayMs?: number;
   /** Test seam. Defaults to the real SERP provider rotation. */
   searcher?: SerpSearcher;
+  /** Test seam. Resolves LinkedIn /feed/update/ URLs to their /posts/ URL. */
+  canonicalResolver?: CanonicalResolver;
 }
 
 export interface CheckIndexationSummary {
@@ -292,6 +344,11 @@ const PROVIDER_ORDER = ['serpapi', 'zenserp', 'serpstack'];
  * read back. Best-effort only: falls back to a generic label.
  */
 function providerThatAnswered(): string {
+  // Authoritative when available: the client records who answered. The
+  // rotation-file inference below assumes all three providers are active, which
+  // is wrong once SERP_PROVIDERS restricts the list.
+  const direct = getLastSerpProvider();
+  if (direct) return direct;
   try {
     const raw = JSON.parse(fs.readFileSync(PROVIDER_ROT_STATE, 'utf-8')) as { index?: number };
     const next = Number(raw?.index ?? 0);
@@ -305,7 +362,12 @@ function providerThatAnswered(): string {
 
 /** Default searcher: the project's existing provider rotation, nothing new. */
 export const defaultSearcher: SerpSearcher = async (query: string) => {
-  const response = await callSerpApi({ q: query, num: '20', hl: 'en', gl: 'us' });
+  // INTEL_SERP_PROVIDERS (e.g. "serpapi") restricts only this check; the SEO
+  // agent's use of the same client is untouched.
+  const response = await callSerpApi(
+    { q: query, num: '20', hl: 'en', gl: 'us' },
+    { providers: process.env.INTEL_SERP_PROVIDERS },
+  );
   return { response, provider: providerThatAnswered() };
 };
 
@@ -390,6 +452,7 @@ export async function checkIndexation(opts: CheckIndexationOptions): Promise<Che
     maxAgeDays = DEFAULT_MAX_AGE_DAYS,
     delayMs = DEFAULT_DELAY_MS,
     searcher = defaultSearcher,
+    canonicalResolver = resolveLinkedInCanonical,
   } = opts;
 
   const items = (urls ?? [])
@@ -425,13 +488,31 @@ export async function checkIndexation(opts: CheckIndexationOptions): Promise<Che
       let provider: string | null = null;
 
       try {
-        const query = buildSiteQuery(item.url);
-        if (!query) {
-          classification = classifyIndexation(null, item.url);
+        // LinkedIn feed URLs are blocked from Google, so check the canonical
+        // /posts/ URL instead. If it cannot be resolved the result is 'unknown'
+        // (never 'not_indexed': the feed URL could not be indexed by design).
+        let target = item.url;
+        let canonicalNote = '';
+        let unresolved = false;
+        if (LINKEDIN_FEED_RE.test(item.url)) {
+          const resolved = await canonicalResolver(item.url).catch(() => null);
+          if (resolved) { target = resolved; canonicalNote = `canonical ${resolved} — `; }
+          else unresolved = true;
+        }
+
+        const query = unresolved ? '' : buildSiteQuery(target);
+        if (unresolved) {
+          classification = unknownResult(
+            'LinkedIn feed URL could not be resolved to its canonical /posts/ URL '
+            + '(feed URLs are blocked from Google, so they cannot be checked directly)',
+          );
+        } else if (!query) {
+          classification = classifyIndexation(null, target);
         } else {
           const { response, provider: p } = await searcher(query);
           provider = p ?? null;
-          classification = classifyIndexation(response, item.url);
+          classification = classifyIndexation(response, target);
+          if (canonicalNote) classification = { ...classification, evidence: canonicalNote + classification.evidence };
         }
       } catch (err: any) {
         // Exhausted providers, timeouts, network failures: 'unknown', never

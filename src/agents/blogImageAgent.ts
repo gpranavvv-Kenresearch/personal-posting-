@@ -754,6 +754,7 @@ export async function generateBlogCoverImage(params: {
   promptChoice?: '1' | '2';
   accountHandle?: string;
 }): Promise<string> {
+  throw new Error('Image generation is disabled: use an existing sheet image for posting');
   const { localPath } = await runCoverImageGeneration(params);
   const { url } = await uploadFileToGoogleDrive(localPath);
   console.log(`   Uploaded to Google Drive: ${url}`);
@@ -773,6 +774,7 @@ export async function generateBlogCoverImageWithText(params: {
   promptChoice?: '1' | '2';
   accountHandle?: string;
 }): Promise<{ url: string; imageText: string }> {
+  throw new Error('Image generation is disabled: use an existing sheet image for posting');
   const { localPath, imageText } = await runCoverImageGeneration(params);
   const { url } = await uploadFileToGoogleDrive(localPath);
   console.log(`   Uploaded to Google Drive: ${url}`);
@@ -791,6 +793,7 @@ export async function generateCoverImageLocalOnly(params: {
   accountHandle?: string;
   outputDir?: string;
 }): Promise<string> {
+  throw new Error('Image generation is disabled: use an existing sheet image for posting');
   const { localPath } = await runCoverImageGeneration(params);
   return localPath;
 }

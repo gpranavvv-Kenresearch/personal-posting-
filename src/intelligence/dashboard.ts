@@ -51,9 +51,130 @@ export interface DashboardData {
   scores: ScoreResult[];
   bestNextMove: { reportUrl: string; score: ScoreResult; platform: string | null } | null;
   content: FeatureCorrelation[];
+  indexing: IndexingRow[];
   pendingApprovals: number;
   trackedReports: number;
   totalRowsStored: number;
+  /** Evidence of what actually ran and what is still open. Optional so older callers keep working. */
+  verification?: VerificationData;
+}
+
+export interface VerificationData {
+  runs: { collector: string; runs: number; lastRunAt: string; lastStatus: string; lastRows: number }[];
+  /** Days (YYYY-MM-DD) in the last 14 on which the daily indexation run is recorded, and the days without one. */
+  cycleDaysSeen: string[];
+  cycleDaysMissing: string[];
+  coverageBuckets: { bucket: string; reports: number }[];
+  scoredReports: number;
+  interlinksByStatus: { status: string; n: number }[];
+  calibrationRuns: number;
+  contentPagesAnalysed: number;
+  contentPagesWithOutcome: number;
+  leadsRows: number;
+}
+
+export interface IndexingRow {
+  group: string;
+  indexed: number;
+  notIndexed: number;
+  /** indexed / (indexed + notIndexed); null when nothing decided. */
+  rate: number | null;
+}
+
+/** Which platform (or Ken Research page type) a checked URL belongs to. */
+export function indexingGroupOf(normalisedUrl: string): string {
+  const u = (normalisedUrl ?? '').toLowerCase();
+  const host = u.split('/')[0] ?? '';
+  const rest = u.slice(host.length);
+  if (host.endsWith('kenresearch.com')) return rest.startsWith('/industry-reports/') ? 'Ken Research — /industry-reports/ pages' : 'Ken Research — root-path pages';
+  if (host.endsWith('blogspot.com')) return 'Blogger';
+  if (host.endsWith('mataroa.blog')) return 'Mataroa';
+  if (host.endsWith('wordpress.com')) return 'WordPress';
+  if (host.endsWith('tistory.com')) return 'Tistory';
+  if (host.includes('notion.')) return 'Notion';
+  if (host.endsWith('superhuman.com')) return 'Coda';
+  if (host.endsWith('archive.org')) return 'Archive.org';
+  if (host.endsWith('linkedin.com')) return rest.startsWith('/pulse/') ? 'LinkedIn Pulse' : 'LinkedIn';
+  const known: Record<string, string> = {
+    'medium.com': 'Medium', 'hackmd.io': 'HackMD', 'velog.io': 'Velog', 'mediafire.com': 'MediaFire',
+    'pdfhost.io': 'PdfHost', '4shared.com': '4shared', 'note.com': 'Note', 'x.com': 'X', 'twitter.com': 'X',
+    'facebook.com': 'Facebook', 'telegra.ph': 'Telegraph', 'instapaper.com': 'Instapaper',
+  };
+  return known[host] ?? host;
+}
+
+/** Latest verdict per URL (any provider), rolled up by platform. 'unknown' is not counted. */
+export function summariseIndexing(db: DB): IndexingRow[] {
+  const rows = db.prepare(
+    `SELECT c.url AS url, c.status AS status FROM indexation_checks c
+      JOIN (SELECT url, MAX(checked_at) AS m FROM indexation_checks GROUP BY url) l
+        ON l.url = c.url AND l.m = c.checked_at`
+  ).all() as any[];
+  const acc = new Map<string, { i: number; n: number }>();
+  for (const r of rows) {
+    if (r.status !== 'indexed' && r.status !== 'not_indexed') continue;
+    const g = indexingGroupOf(String(r.url));
+    const a = acc.get(g) ?? { i: 0, n: 0 };
+    if (r.status === 'indexed') a.i++; else a.n++;
+    acc.set(g, a);
+  }
+  return [...acc.entries()]
+    .map(([group, a]) => ({ group, indexed: a.i, notIndexed: a.n, rate: a.i + a.n ? a.i / (a.i + a.n) : null }))
+    .sort((x, y) => (y.indexed + y.notIndexed) - (x.indexed + x.notIndexed));
+}
+
+export function buildVerification(db: DB, now = new Date()): VerificationData {
+  const runs = (db.prepare(
+    `SELECT collector, COUNT(*) AS runs, MAX(started_at) AS last FROM collection_runs GROUP BY collector ORDER BY last DESC`
+  ).all() as any[]).map(r => {
+    const l = db.prepare(
+      `SELECT status, rows_written FROM collection_runs WHERE collector = ? ORDER BY started_at DESC, id DESC LIMIT 1`
+    ).get(r.collector) as any;
+    return { collector: String(r.collector), runs: Number(r.runs), lastRunAt: String(r.last), lastStatus: String(l?.status ?? ''), lastRows: Number(l?.rows_written ?? 0) };
+  });
+
+  const seen = new Set((db.prepare(`SELECT DISTINCT substr(started_at,1,10) AS d FROM collection_runs WHERE collector = 'indexation'`).all() as any[]).map(r => String(r.d)));
+  const cycleDaysSeen: string[] = [], cycleDaysMissing: string[] = [];
+  const firstSeen = [...seen].sort()[0];
+  const today = now.toISOString().slice(0, 10);
+  for (let i = 14; i >= 0; i--) {
+    const d = new Date(now.getTime() - i * 86_400_000).toISOString().slice(0, 10);
+    // Days before the first recorded run predate the feature; today is not "missed" until its run is due.
+    if (!firstSeen || d < firstSeen) continue;
+    if (d === today && !seen.has(d)) continue;
+    // IST 19:30 is 14:00 UTC, so the run is recorded on the same UTC date.
+    (seen.has(d) ? cycleDaysSeen : cycleDaysMissing).push(d);
+  }
+
+  const buckets = { '0-10%': 0, '10-30%': 0, '30-60%': 0, '60%+': 0 } as Record<string, number>;
+  let scored = 0;
+  const latest = db.prepare(`SELECT MAX(date(scored_at)) AS d FROM opportunity_scores`).get() as any;
+  if (latest?.d) {
+    const rows = db.prepare(`SELECT components FROM opportunity_scores WHERE date(scored_at) = ?`).all(latest.d) as any[];
+    for (const r of rows) {
+      try {
+        const parsed = JSON.parse(r.components);
+        const comps: any[] = parsed.components ?? parsed;
+        const total = comps.reduce((a, c) => a + Number(c.weight ?? 0), 0);
+        const have = comps.filter(c => !c.missing).reduce((a, c) => a + Number(c.weight ?? 0), 0);
+        const cov = total ? (have / total) * 100 : 0;
+        buckets[cov < 10 ? '0-10%' : cov < 30 ? '10-30%' : cov < 60 ? '30-60%' : '60%+']++;
+        scored++;
+      } catch { /* a malformed row is not counted */ }
+    }
+  }
+
+  const one = (sql: string) => Number((db.prepare(sql).get() as any)?.n ?? 0);
+  return {
+    runs, cycleDaysSeen, cycleDaysMissing,
+    coverageBuckets: Object.entries(buckets).map(([bucket, reports]) => ({ bucket, reports })),
+    scoredReports: scored,
+    interlinksByStatus: (db.prepare(`SELECT status, COUNT(*) AS n FROM interlink_proposals GROUP BY status`).all() as any[]).map(r => ({ status: String(r.status), n: Number(r.n) })),
+    calibrationRuns: one(`SELECT COUNT(*) AS n FROM calibration_runs`),
+    contentPagesAnalysed: one(`SELECT COUNT(*) AS n FROM content_stats`),
+    contentPagesWithOutcome: one(`SELECT COUNT(*) AS n FROM content_stats WHERE sessions_30d > 0`),
+    leadsRows: one(`SELECT COUNT(*) AS n FROM leads`),
+  };
 }
 
 export function buildDashboardData(opts: DashboardOptions): DashboardData {
@@ -107,9 +228,11 @@ export function buildDashboardData(opts: DashboardOptions): DashboardData {
     scores,
     bestNextMove,
     content,
+    indexing: summariseIndexing(opts.db),
     pendingApprovals,
     trackedReports: urls.length,
     totalRowsStored,
+    verification: buildVerification(opts.db),
   };
 }
 
@@ -148,6 +271,19 @@ const RECOMMENDATION_CLASS: Record<PlatformVerdict['recommendation'], string> = 
 function barWidth(value: number | null, max: number): string {
   if (value === null || max <= 0) return '0%';
   return `${Math.max(2, Math.round((value / max) * 100))}%`;
+}
+
+function indexingRows(rows: IndexingRow[]): string {
+  if (!rows.length) {
+    return `<tr><td colspan="5" class="empty">No indexation results stored yet. Run: npm run intel -- import-indexing --sheet=&lt;id&gt;</td></tr>`;
+  }
+  return rows.map(r => `
+    <tr>
+      <td class="name">${esc(r.group)}</td>
+      <td>${r.indexed}</td>
+      <td>${r.notIndexed}</td>
+      <td>${r.rate === null ? '—' : `<div class="bar-row"><span class="bar-label">${pct(r.rate)}</span><div class="bar-track"><div class="bar-fill" style="width:${barWidth(r.rate, 1)}"></div></div></div>`}</td>
+    </tr>`).join('');
 }
 
 function platformRows(verdicts: PlatformVerdict[]): string {
@@ -228,6 +364,51 @@ function inboxSummary(inbox: InboxResult): string {
   return `<ul class="inbox-list">${items}</ul>`;
 }
 
+function verificationSection(v: VerificationData | undefined): string {
+  if (!v) return '';
+  const runRows = v.runs.map(r =>
+    `<tr><td>${esc(r.collector)}</td><td>${r.runs}</td><td>${esc(r.lastRunAt.slice(0, 16).replace('T', ' '))}</td><td>${esc(r.lastStatus)}</td><td>${r.lastRows}</td></tr>`).join('');
+  const covRows = v.coverageBuckets.map(b => `<tr><td>${esc(b.bucket)}</td><td>${b.reports}</td></tr>`).join('');
+  const ilRows = v.interlinksByStatus.map(b => `<tr><td>${esc(b.status)}</td><td>${b.n}</td></tr>`).join('') || '<tr><td colspan="2">none</td></tr>';
+  return `
+  <section>
+    <h2>Proof: what actually ran</h2>
+    <p class="muted">Read straight from the database. Each row is a recorded run, not a claim.</p>
+    <table>
+      <thead><tr><th>Step</th><th>Runs recorded</th><th>Last run (UTC)</th><th>Last status</th><th>Rows written</th></tr></thead>
+      <tbody>${runRows}</tbody>
+    </table>
+    <p class="footnote">Daily 19:30 IST cycle, last 15 days — recorded: ${esc(v.cycleDaysSeen.join(', ') || 'none')}. No record: ${esc(v.cycleDaysMissing.join(', ') || 'none')}.</p>
+  </section>
+
+  <section>
+    <h2>Proof: score coverage</h2>
+    <p class="muted">${v.scoredReports} reports scored in the latest scoring run. Coverage is the share of the score backed by real data. The maximum is 70% while lead (Pipedrive) data is unavailable.</p>
+    <table>
+      <thead><tr><th>Coverage</th><th>Reports</th></tr></thead>
+      <tbody>${covRows}</tbody>
+    </table>
+  </section>
+
+  <section>
+    <h2>Proof: other steps</h2>
+    <table>
+      <thead><tr><th>Item</th><th>State</th></tr></thead>
+      <tbody>
+        <tr><td>Content pages analysed</td><td>${v.contentPagesAnalysed} (${v.contentPagesWithOutcome} with session data)</td></tr>
+        <tr><td>Calibration runs recorded</td><td>${v.calibrationRuns} — needs daily-dated GA4 data for a valid result</td></tr>
+        <tr><td>Leads rows (Pipedrive)</td><td>${v.leadsRows} — no Pipedrive access</td></tr>
+      </tbody>
+    </table>
+    <h3>Interlink proposals by status</h3>
+    <table>
+      <thead><tr><th>Status</th><th>Count</th></tr></thead>
+      <tbody>${ilRows}</tbody>
+    </table>
+    <p class="footnote">Apply is OFF; a link is only applied after a human approves it.</p>
+  </section>`;
+}
+
 export function renderDashboardHtml(data: DashboardData): string {
   const statTiles = [
     { label: 'Reports tracked', value: String(data.trackedReports) },
@@ -253,7 +434,7 @@ export function renderDashboardHtml(data: DashboardData): string {
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Distribution Tracker</title>
 <style>
-  .viz-root {
+  :root, .viz-root {
     color-scheme: light;
     --surface-1:      #fcfcfb;
     --page-plane:     #f9f9f7;
@@ -269,6 +450,7 @@ export function renderDashboardHtml(data: DashboardData): string {
     --status-critical:    #d03b3b;
   }
   @media (prefers-color-scheme: dark) {
+    :root:where(:not([data-theme="light"])),
     :root:where(:not([data-theme="light"])) .viz-root {
       color-scheme: dark;
       --surface-1:      #1a1a19;
@@ -348,6 +530,15 @@ export function renderDashboardHtml(data: DashboardData): string {
   </section>
 
   <section>
+    <h2>Indexing — what the checker found (all stored results)</h2>
+    <p class="muted">Latest verdict per URL, any source. "Not indexed" is evidence, not proof; errors and unknowns are left out.</p>
+    <table>
+      <thead><tr><th>Platform / page type</th><th>Indexed</th><th>Not indexed</th><th>Indexed %</th></tr></thead>
+      <tbody>${indexingRows(data.indexing)}</tbody>
+    </table>
+  </section>
+
+  <section>
     <h2>Which platforms actually work</h2>
     <table>
       <thead><tr><th>Platform</th><th>Verdict</th><th>Posts</th><th>Indexed</th><th>Sessions / post</th><th>Leads</th></tr></thead>
@@ -370,6 +561,8 @@ export function renderDashboardHtml(data: DashboardData): string {
       <tbody>${contentRows(data.content)}</tbody>
     </table>
   </section>
+
+  ${verificationSection(data.verification)}
 
   <section>
     <h2>New files picked up this run (data/manual-imports/inbox)</h2>

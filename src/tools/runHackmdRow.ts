@@ -10,7 +10,7 @@ const rowIndex = parseInt(process.argv[2] || '124', 10);
 
 (async () => {
   console.log(`\nFetching blog sheet row ${rowIndex}...`);
-  const row = await getSheetRowByIndex(rowIndex, 'blog');
+  const row = await getSheetRowByIndex(rowIndex, 'hackmd');
   if (!row) {
     console.error(`❌ Row ${rowIndex} not found in Blogs sheet`);
     process.exit(1);

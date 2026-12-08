@@ -1,7 +1,6 @@
 /**
- * Test posting to Instagram WITH an image, using a Social Media row's Title
- * (as caption) and "Images URL" column — the same local-file-path image the
- * li-carousel/run_single_image_test.js script writes there for LI image posts.
+ * Test posting an Instagram-tab row with a newly generated or verified
+ * approved social infographic.
  *
  *   npx tsx src/tools/testInstagramImagePost.ts <rowIndex> [instagramNickname]
  *
@@ -12,6 +11,7 @@ import 'dotenv/config';
 import { getSheetRowByIndex } from '../sheets/sheets.js';
 import { loginToInstagram, closeInstagramBrowser, getInstagramAccountByNickname } from '../browser/instagram/login.js';
 import { postToInstagram } from '../browser/instagram/poster.js';
+import { ensureApprovedSocialImage } from '../agents/socialImagePipeline.js';
 
 const rowIndex = parseInt(process.argv[2] || '', 10);
 const nickname = process.argv[3] || 'account1';
@@ -22,23 +22,19 @@ if (!rowIndex) {
 }
 
 (async () => {
-  console.log(`\nFetching Social Media row ${rowIndex}...`);
-  const row = await getSheetRowByIndex(rowIndex, 'social');
+  console.log(`\nFetching Instagram row ${rowIndex}...`);
+  const row = await getSheetRowByIndex(rowIndex, 'instagram');
   if (!row) {
-    console.error(`❌ Row ${rowIndex} not found in Social Media sheet`);
+    console.error(`❌ Row ${rowIndex} not found in Instagram tab`);
     process.exit(1);
   }
 
   console.log(`   Title      : ${row.title}`);
-  console.log(`   Image path : ${row.imagesUrl || '(none)'}`);
+  console.log(`   Prior image: ${row.imagesUrl || '(none)'}`);
 
-  if (!row.imagesUrl) {
-    console.error('❌ This row has no "Images URL" yet — run the li-carousel run_single_image_test.js script for this row first.');
-    process.exit(1);
-  }
-
-  const caption = row.blogCaption || row.title || '';
+  const caption = row.instagramPost || row.title || '';
   console.log(`\n--- CAPTION (${caption.length} chars) ---\n${caption}\n`);
+  const imagePath = await ensureApprovedSocialImage(row, 'instagram');
 
   const account = getInstagramAccountByNickname(nickname);
   if (!account) {
@@ -57,7 +53,7 @@ if (!rowIndex) {
 
   console.log('\nPosting to Instagram with image...\n');
   try {
-    const result = await postToInstagram(page, { filePath: row.imagesUrl, description: caption });
+    const result = await postToInstagram(page, { filePath: imagePath, description: caption });
     console.log('\n✅ Result:', JSON.stringify(result, null, 2));
   } catch (err: any) {
     console.error(`❌ Post failed: ${err.message}`);

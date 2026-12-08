@@ -53,7 +53,20 @@ export function injectUTM(content: string, utmString: string): string {
   const utmParams = utmString.replace(/^\?/, ''); // strip leading ?
   const urlRegex = /(https?:\/\/[^\s<>"']+)/g;
 
-  return content.replace(urlRegex, (match, _g1, offset: number, whole: string) => {
+  // The URL regex is greedy and swallows markdown/punctuation that follows a URL,
+  // e.g. "[Ken Research](https://www.kenresearch.com/)**, the ..." matches as
+  // "https://www.kenresearch.com/)**,". Appending UTM to that puts "?utm_..."
+  // AFTER the ")**," -> broken link + visible UTM text. So split off the tail
+  // (from the first ) ] * onward, plus trailing .,;:!_) before tagging.
+  return content.replace(urlRegex, (full, _g1, offset: number, whole: string) => {
+    const cut = full.search(/[)\]*]/);
+    let core = cut === -1 ? full : full.slice(0, cut);
+    core = core.replace(/[.,;:!_]+$/, '');
+    const tail = full.slice(core.length);
+    return tagUrl(core, offset, whole) + tail;
+  });
+
+  function tagUrl(match: string, offset: number, whole: string): string {
     // Never touch image/media URLs
     if (match.match(/\.(jpg|jpeg|png|gif|webp|svg)$/i)) {
       return match;
@@ -97,7 +110,7 @@ export function injectUTM(content: string, utmString: string): string {
     }
     const separator = match.includes('?') ? '&' : '?';
     return `${match}${separator}${utmParams}`;
-  });
+  }
 }
 
 /**

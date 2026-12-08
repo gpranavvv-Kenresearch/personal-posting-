@@ -20,8 +20,12 @@ import {
   recordCheck,
   lastCheck,
   isRecentlyChecked,
+  extractLinkedInCanonical,
+  INDEXATION_PRIORITY_PLATFORMS,
   type SerpSearcher,
 } from '../../src/intelligence/indexation.js';
+import { recentPublishedPosts } from '../../src/intelligence/reporting.js';
+import { parseArgs, flagLimit } from '../../src/intelligence/cli.js';
 
 const TARGET = 'https://medium.com/@kenresearch/india-ev-market-2026-abc123';
 
@@ -398,5 +402,143 @@ describe('checkIndexation', () => {
     assert.equal(out.checked, 0);
     assert.equal(s.calls.length, 0);
     db.close();
+  });
+});
+
+
+// ── LinkedIn feed URL -> canonical /posts/ URL ───────────────────────────────
+
+const FEED = 'https://www.linkedin.com/feed/update/urn:li:activity:7526888931812954112';
+const POSTS = 'https://www.linkedin.com/posts/ken-research_india-ev-market-activity-7526888931812954112-AbCd';
+
+describe('extractLinkedInCanonical', () => {
+  test('reads rel-then-href and href-then-rel orderings', () => {
+    assert.equal(extractLinkedInCanonical(`<head><link rel="canonical" href="${POSTS}"></head>`), POSTS);
+    assert.equal(extractLinkedInCanonical(`<link href="${POSTS}" rel="canonical" />`), POSTS);
+  });
+  test('accepts a pulse article canonical', () => {
+    const pulse = 'https://www.linkedin.com/pulse/india-ev-market-ken-research';
+    assert.equal(extractLinkedInCanonical(`<link rel="canonical" href="${pulse}">`), pulse);
+  });
+  test('rejects a login-wall style canonical (home page) and missing tags', () => {
+    assert.equal(extractLinkedInCanonical('<link rel="canonical" href="https://www.linkedin.com/">'), null);
+    assert.equal(extractLinkedInCanonical('<html>no canonical here</html>'), null);
+  });
+});
+
+describe('checkIndexation: LinkedIn feed URLs', () => {
+  test('checks the canonical /posts/ URL and records the check against the feed URL', async () => {
+    const db = tempDb();
+    const s = fakeSearcher({ organic_results: [hit(POSTS)] });
+    const out = await withFlags(ON, () => checkIndexation({
+      db, urls: [{ url: FEED, platform: 'linkedin' }], searcher: s, delayMs: 0,
+      canonicalResolver: async () => POSTS,
+    }));
+    assert.equal(out.indexed, 1);
+    assert.ok(s.calls[0].includes('linkedin.com/posts/'), `query was ${s.calls[0]}`);
+    assert.ok(!s.calls[0].includes('feed/update'));
+    const row = db.prepare('SELECT url, status, evidence FROM indexation_checks').get() as any;
+    assert.ok(row.url.includes('feed/update'));
+    assert.equal(row.status, 'indexed');
+    assert.ok(String(row.evidence).startsWith('canonical '));
+    db.close();
+  });
+
+  test('unresolvable feed URL is unknown, never not_indexed, and costs no SERP call', async () => {
+    const db = tempDb();
+    const s = fakeSearcher({ organic_results: [] });
+    const out = await withFlags(ON, () => checkIndexation({
+      db, urls: [{ url: FEED, platform: 'linkedin' }], searcher: s, delayMs: 0,
+      canonicalResolver: async () => null,
+    }));
+    assert.equal(out.unknown, 1);
+    assert.equal(out.notIndexed, 0);
+    assert.equal(s.calls.length, 0);
+    db.close();
+  });
+
+  test('non-LinkedIn URLs never call the resolver', async () => {
+    const db = tempDb();
+    const s = fakeSearcher({ organic_results: [] });
+    let resolverCalls = 0;
+    await withFlags(ON, () => checkIndexation({
+      db, urls: [TARGET], searcher: s, delayMs: 0,
+      canonicalResolver: async () => { resolverCalls++; return null; },
+    }));
+    assert.equal(resolverCalls, 0);
+    db.close();
+  });
+});
+
+// ── Priority ordering ────────────────────────────────────────────────────────
+
+describe('recentPublishedPosts priority', () => {
+  test('priority platforms first in the listed order, then the rest; recency within a group', () => {
+    const db = tempDb();
+    const ins = db.prepare(`INSERT INTO published_posts (report_url, platform, published_url, posted_at, created_at)
+                            VALUES (?, ?, ?, ?, ?)`);
+    const rows: Array<[string, string]> = [
+      ['x', 'https://x.com/1'], ['blogger', 'https://b.blogspot.com/1'], ['medium', 'https://medium.com/@a/1'],
+      ['linkedin', 'https://www.linkedin.com/feed/update/urn:li:activity:1'],
+      ['linkedin-pulse', 'https://www.linkedin.com/pulse/a'], ['hackmd', 'https://hackmd.io/@a/1'],
+      ['telegraph', 'https://telegra.ph/1'],
+    ];
+    rows.forEach(([platform, url], i) => {
+      ins.run('https://www.kenresearch.com/r', platform, url, `2026-11-18T10:0${i}:00Z`, '2026-11-18T10:00:00Z');
+    });
+    const order = recentPublishedPosts(db, 50, INDEXATION_PRIORITY_PLATFORMS).map(p => p.platform);
+    assert.deepEqual(order.slice(0, 5), ['linkedin', 'linkedin-pulse', 'medium', 'hackmd', 'blogger']);
+    assert.deepEqual(new Set(order.slice(5)), new Set(['x', 'telegraph']));
+    // No priority list = old behaviour: newest first.
+    assert.equal(recentPublishedPosts(db, 50)[0].platform, 'telegraph');
+    db.close();
+  });
+});
+
+
+// ── npm swallows --limit when there is no `--` separator ─────────────────────
+// Real npm behaviour (probed with a throwaway package):
+//   npm run x index-check --limit 50    -> argv ["index-check","50"], npm_config_limit="true"
+//   npm run x import --file a --source b -> argv ["import","a","b"],   npm_config_file="true"
+//   npm run x -- index-check --limit 50 -> argv ["index-check","--limit","50"], no env
+
+const VIA_NPM = { npm_lifecycle_event: 'intel' };
+
+describe('parseArgs: flags swallowed by npm', () => {
+  test('--limit 50 without "--" is recovered when it is the only swallowed numeric flag', () => {
+    const a = parseArgs(['index-check', '50'], { ...VIA_NPM, npm_config_limit: 'true' });
+    assert.equal(a.command, 'index-check');
+    assert.equal(flagLimit(a, 25), 50);
+    assert.equal(a.npmSwallowed, undefined);
+    assert.deepEqual(a.positionals, []);
+  });
+  test('--limit=50 (npm keeps the value) is recovered from the env', () => {
+    const a = parseArgs(['index-check'], { ...VIA_NPM, npm_config_limit: '50' });
+    assert.equal(flagLimit(a, 25), 50);
+  });
+  test('several swallowed flags cannot be matched to values: reported, not guessed', () => {
+    const a = parseArgs(['import-performance', 'x.csv', 'ga4'],
+      { ...VIA_NPM, npm_config_file: 'true', npm_config_source: 'true' });
+    assert.deepEqual([...(a.npmSwallowed ?? [])].sort(), ['file', 'source']);
+    assert.equal(a.flags.file, undefined);
+  });
+  test('a swallowed non-numeric flag is reported, not guessed', () => {
+    const a = parseArgs(['approve', '7', 'alice'], { ...VIA_NPM, npm_config_by: 'true' });
+    assert.deepEqual(a.npmSwallowed, ['by']);
+  });
+  test('an explicit flag after "--" wins and nothing is reported', () => {
+    const a = parseArgs(['index-check', '--limit', '7'], { ...VIA_NPM, npm_config_limit: '50' });
+    assert.equal(flagLimit(a, 25), 7);
+    assert.equal(a.npmSwallowed, undefined);
+  });
+  test('ignored entirely when not run through npm', () => {
+    const a = parseArgs(['index-check'], { npm_config_limit: 'true' });
+    assert.equal(flagLimit(a, 25), 25);
+    assert.equal(a.npmSwallowed, undefined);
+  });
+  test('boolean flags are never recovered from the npm env (apply stays a dry run)', () => {
+    const a = parseArgs(['apply'], { ...VIA_NPM, npm_config_apply: 'true', npm_config_force: 'true' });
+    assert.equal(a.flags.apply, undefined);
+    assert.equal(a.flags.force, undefined);
   });
 });

@@ -5,9 +5,10 @@
  *   npx tsx src/tools/runXRows.ts 703
  */
 import 'dotenv/config';
-import { getSheetRowByIndex, saveSocialSlotResult } from '../sheets/sheets.js';
+import { getSheetRowByIndex, savePlatformColumnResult } from '../sheets/sheets.js';
 import { runXAgent } from '../agents/xAgentNew.js';
-import { generateTweet } from '../agents/contentAgentNew.js';
+import { closeBrowser } from '../browser/twitter/login.js';
+import fs from 'node:fs';
 
 const rowIndexes = process.argv.slice(2).map(n => parseInt(n, 10));
 
@@ -23,7 +24,7 @@ const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
 
   const rows = [];
   for (const idx of rowIndexes) {
-    const row = await getSheetRowByIndex(idx, 'social');
+    const row = await getSheetRowByIndex(idx, 'x');
     if (!row) {
       console.warn(`⚠️  Row ${idx} not found — skipping`);
       continue;
@@ -41,50 +42,53 @@ const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
 
   for (const { idx, row } of rows) {
     const nickname = row.name;
-    let tweetText = row.xPost || '';
-
+    const tweetText = row.xPost?.trim() || '';
     if (!tweetText) {
-      console.log(`   Row ${idx} has no xPost — generating...`);
-      try {
-        tweetText = await generateTweet({
-          url: row.targetUrl || '',
-          title: row.title || '',
-          seoRanking: 100,
-          priority: row.priority || 'P3',
-          marketValue: row.marketValue,
-        });
-        console.log(`   ✅ Generated: ${tweetText.slice(0, 80)}...`);
-      } catch (genErr: any) {
-        console.error(`   ❌ Generation failed: ${genErr.message}`);
-        results.push({ idx, nickname, success: false, error: `Content generation failed: ${genErr.message}` });
-        continue;
-      }
+      console.log(`   ⏭ Row ${idx}: X Post is empty`);
+      results.push({ idx, nickname, success: false, skipped: true, error: 'X Post is empty' });
+      continue;
+    }
+
+    const imagePath = row.socialPostImagePath?.trim() && fs.existsSync(row.socialPostImagePath)
+      ? row.socialPostImagePath.trim()
+      : row.imagesUrl?.trim();
+    if (!imagePath) {
+      console.log(`   ⏭ Row ${idx}: existing image is missing`);
+      results.push({ idx, nickname, success: false, skipped: true, error: 'Existing image is missing' });
+      continue;
     }
 
     console.log(`\n[Row ${idx}] Posting as ${nickname}...`);
 
     try {
-      const result = await runXAgent({ tweetText, accountHandle: nickname });
+      const result = await runXAgent({ tweetText, accountHandle: nickname, imagePath });
+      if (!result.success && result.error?.startsWith('X_SESSION_NOT_AUTHENTICATED:')) {
+        console.log(`   ⏭ Row ${idx}: saved X Chrome profile is not logged in`);
+        results.push({ idx, nickname, success: false, skipped: true, error: result.error });
+        continue;
+      }
       if (!result.success) {
         throw new Error(result.error || 'Post failed');
       }
 
       console.log(`   ✅ Posted: ${result.tweetUrl || '(no url)'}`);
 
-      await saveSocialSlotResult(idx, 1, 'X', {
+      await savePlatformColumnResult(idx, 'X', {
         url: result.tweetUrl || '',
         status: 'Posted',
         batch: 'Manual',
+        post: tweetText,
       });
       console.log(`   ✅ Sheet updated`);
       results.push({ idx, nickname, success: true, postUrl: result.tweetUrl });
     } catch (err: any) {
       console.error(`   ❌ Row ${idx} failed: ${err.message}`);
-      await saveSocialSlotResult(idx, 1, 'X', {
+      await savePlatformColumnResult(idx, 'X', {
         url: '',
         status: 'Failed',
         error: err.message,
         batch: 'Manual',
+        post: tweetText,
       }).catch(() => {});
       results.push({ idx, nickname, success: false, error: err.message });
     }
@@ -94,5 +98,6 @@ const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
 
   console.log('\n=== Summary ===');
   console.log(JSON.stringify(results, null, 2));
+  await closeBrowser().catch(() => {});
   process.exit(0);
 })();

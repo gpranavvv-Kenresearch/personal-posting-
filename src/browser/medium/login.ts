@@ -4,12 +4,13 @@ import fs from 'fs';
 import 'dotenv/config';
 import { killChromeForProfile } from '../../utils/killChrome.js';
 import { safeCloseContext } from '../../utils/safeClose.js';
+import { humanDelay, waitForPageReady } from '../stagehand.js';
 
 const MEDIUM_ACCOUNTS_FILE = '.accounts/accounts-medium.json';
 const SESSION_ROOT = path.resolve('.sessions/medium');
 
 export interface MediumAccount {
-  email: string;
+  email?: string;
   password?: string;
   sessionDir?: string;
   nickname?: string;
@@ -35,8 +36,6 @@ function sessionDirFor(username: string): string {
   return path.join(SESSION_ROOT, safe || 'default');
 }
 
-const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
-
 let browserContext: BrowserContext | null = null;
 let currentSessionDir: string | null = null;
 
@@ -49,20 +48,27 @@ export async function loginToMedium(options?: {
   email?: string;
   password?: string;
   nickname?: string;
+  manualLogin?: boolean;
 }): Promise<Page> {
   const account = options?.nickname
-    ? getMediumAccountByNickname(options.nickname) ?? getActiveMediumAccount()
+    ? getMediumAccountByNickname(options.nickname)
     : getActiveMediumAccount();
+
+  if (options?.nickname && !account) {
+    throw new Error(`Medium account nickname "${options.nickname}" was not found in ${MEDIUM_ACCOUNTS_FILE}. Refusing to use a different account session.`);
+  }
 
   const email    = options?.email    || account?.email    || process.env.MEDIUM_EMAIL;
   const password = options?.password || account?.password || process.env.MEDIUM_PASSWORD;
 
-  if (!email) {
+  if (!email && !options?.nickname) {
     throw new Error(`Medium email missing. Add account to .accounts/accounts-medium.json or set MEDIUM_EMAIL env var.`);
   }
 
   const chromePath = process.env.CHROME_PATH || 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe';
-  const sessionDir = account?.sessionDir ? path.resolve(account.sessionDir) : sessionDirFor(email);
+  const sessionDir = account?.sessionDir
+    ? path.resolve(account.sessionDir)
+    : sessionDirFor(email || options?.nickname || account?.nickname || 'default');
   currentSessionDir = sessionDir;
 
   // Don't create if it doesn't exist - use existing saved session
@@ -81,7 +87,7 @@ export async function loginToMedium(options?: {
     slowMo: 50,
     ignoreDefaultArgs: ['--enable-automation'],
     args: [
-      '--start-minimized',
+      options?.manualLogin ? '--start-maximized' : '--start-minimized',
       '--disable-blink-features=AutomationControlled',
       '--disable-renderer-backgrounding',
       '--disable-background-timer-throttling',
@@ -114,17 +120,43 @@ export async function loginToMedium(options?: {
   // Go to Medium homepage
   console.log('   Navigating to Medium...');
   await page.goto('https://medium.com/', { waitUntil: 'domcontentloaded', timeout: 30000 });
+  await waitForPageReady(page);
 
-  // Wait 5 seconds for auto-login via session
-  console.log('   Waiting 5 seconds for session check...');
-  await sleep(5000);
-
-  // Check if already logged in
-  const loggedIn = !(await page.url()).includes('signin');
+  // A logged-out visitor also lands on medium.com, so URL-only checks produce
+  // false positives. The authenticated Write control is the reliable signal.
+  console.log('   Checking saved Medium session...');
+  await humanDelay(1500, 2500);
+  const loggedIn = await page.waitForSelector('[data-testid="headerWriteButton"]', {
+    state: 'visible',
+    timeout: 10000,
+  }).then(() => true).catch(() => false);
   if (loggedIn) {
     console.log(`   ✅ Already logged in to Medium (session restored)`);
     return page;
   }
+
+  if (options?.manualLogin) {
+    console.log('   🔐 Please complete Medium login in the opened browser. Waiting up to 5 minutes...');
+    await page.bringToFront();
+    const deadline = Date.now() + 5 * 60 * 1000;
+    while (Date.now() < deadline) {
+      const authenticated = await page.waitForSelector('[data-testid="headerWriteButton"]', {
+        state: 'visible',
+        timeout: 5000,
+      }).then(() => true).catch(() => false);
+      if (authenticated) {
+        console.log('   ✅ Medium login detected; persistent session is ready');
+        await humanDelay(1000, 1500);
+        return page;
+      }
+    }
+    await closeMediumBrowser();
+    throw new Error(`Manual Medium login timed out for ${options.nickname || email}.`);
+  }
+
+  await page.waitForSelector('body', { state: 'visible', timeout: 5000 }).catch(() => {});
+  const pageText = await page.locator('body').innerText().catch(() => '');
+  const loggedOut = /\bSign in\b|\bGet started\b/i.test(pageText) || page.url().includes('signin');
 
   // If password provided, try auto-login
   if (password) {
@@ -134,6 +166,10 @@ export async function loginToMedium(options?: {
   }
 
   await closeMediumBrowser();
-  throw new Error(`Unable to log in to Medium as ${email}. Session expired — run save-medium-session manually.`);
+  throw new Error(
+    `Unable to verify Medium login for ${options?.nickname || email}. ` +
+    `${loggedOut ? 'Session is logged out or expired.' : 'Authenticated Write control did not appear.'} ` +
+    `Run save-medium-session manually.`
+  );
 }
 

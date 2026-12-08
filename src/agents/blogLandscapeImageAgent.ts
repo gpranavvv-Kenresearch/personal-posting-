@@ -328,6 +328,7 @@ export async function generateAndUploadLandscapeImage(params: {
   imageData2: string;
   driveFolderId?: string;
 }): Promise<{ url: string; fileId: string }> {
+  throw new Error('Image generation is disabled: use existing sheet images for posting');
   const heroMetrics = findHeroMetrics(params.heroSourceMetrics);
   const data = parseLandscapeData(params.imageData2);
 

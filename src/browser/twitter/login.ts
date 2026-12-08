@@ -143,17 +143,10 @@ async function launchSavedSessionChrome(account: Account | undefined, handle: st
     return null;
   }
 
-  console.log(`   Loading X session: ${sessionDir}`);
+  console.log(`   Opening saved X profile for ${handle}: ${sessionDir}`);
   const { context, page } = await launchPersistentChrome(sessionDir);
   browserContext = context;
   loginPage = page;
-
-  // No login verification — session dir exists, so trust it and go straight
-  // to automation. Skips hasLoggedInXUi() entirely.
-  await loginPage.goto('https://x.com/home', { waitUntil: 'domcontentloaded', timeout: 60000 });
-  await humanDelay(3000, 4000);
-
-  console.log(`   ✅ Opened X session for ${handle} (login not checked)`);
   return loginPage;
 }
 
@@ -174,7 +167,7 @@ export function isSessionReady(account?: Account): boolean {
   return fs.existsSync(cookiesPath1) || fs.existsSync(cookiesPath2);
 }
 
-export async function loginToX(account?: Account): Promise<Page> {
+export async function loginToX(account?: Account, allowFreshLogin = false): Promise<Page> {
   // Close any existing browser before opening a new one (prevents two browsers from appearing)
   if (browserContext) {
     console.log('   Closing existing browser before opening new one...');
@@ -185,13 +178,26 @@ export async function loginToX(account?: Account): Promise<Page> {
   const password = account?.password || process.env.X_PASSWORD!;
   const handle = account?.handle || process.env.X_HANDLE || username;
 
-  console.log('   Checking saved X session...');
+  console.log('   Opening saved X browser for direct posting...');
   const sessionPage = await launchSavedSessionChrome(account, handle).catch(async (err: any) => {
     console.warn(`   Saved X session failed: ${err.message}`);
     await closeBrowser().catch(() => {});
     return null;
   });
-  if (sessionPage) return sessionPage;
+  if (sessionPage && !allowFreshLogin) return sessionPage;
+
+  // Explicit save-x-session keeps its manual-login behavior. Batch posting
+  // never performs this check or tries to fill login credentials.
+  if (sessionPage && allowFreshLogin) {
+    await sessionPage.goto('https://x.com/home', { waitUntil: 'domcontentloaded', timeout: 60000 });
+    await humanDelay(2000, 3000);
+    if (await hasLoggedInXUi(sessionPage)) return sessionPage;
+    await closeBrowser();
+  }
+
+  if (!allowFreshLogin) {
+    throw new Error(`X_SESSION_NOT_AUTHENTICATED:${handle} — saved Chrome profile is not logged in; row skipped`);
+  }
 
   if (!username || !password) {
     throw new Error(`X_CREDENTIALS_MISSING:${handle} — account username/password or X_USERNAME/X_PASSWORD env vars are required`);

@@ -311,7 +311,25 @@ function isExhausted(err: any): boolean {
 // Each call starts at the next provider. If it fails, tries the remaining two.
 
 type Provider = 'serpapi' | 'zenserp' | 'serpstack';
-const PROVIDERS: Provider[] = ['serpapi', 'zenserp', 'serpstack'];
+const ALL_PROVIDERS: Provider[] = ['serpapi', 'zenserp', 'serpstack'];
+
+// SERP_PROVIDERS in .env restricts lookups for EVERY caller (SEO agent included)
+// to the listed providers (comma-separated). Leave it unset for the live SEO
+// agent: unset = all three, exactly as before. To restrict one caller only, pass
+// callSerpApi(params, { providers }) - the intelligence indexation check does
+// this via INTEL_SERP_PROVIDERS. Unknown names are ignored; if nothing valid is
+// left we fall back to all three rather than disabling SERP lookups.
+function resolveProviders(raw: string | undefined): Provider[] {
+  const wanted = (raw ?? '').split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
+  const valid = ALL_PROVIDERS.filter((p) => wanted.includes(p));
+  return valid.length > 0 ? valid : ALL_PROVIDERS;
+}
+const PROVIDERS: Provider[] = resolveProviders(process.env.SERP_PROVIDERS);
+
+// Which provider answered the most recent successful callSerpApi() in this
+// process. Read-only for callers that want to record provenance.
+let lastAnsweringProvider: Provider | null = null;
+export function getLastSerpProvider(): string | null { return lastAnsweringProvider; }
 
 function loadProviderIndex(): number {
   try { return (JSON.parse(fs.readFileSync(PROVIDER_ROT_STATE, 'utf-8')) as any).index ?? 0; }
@@ -335,29 +353,41 @@ async function callProvider(provider: Provider, params: Record<string, string>):
 
 // ── Public entry point ───────────────────────────────────────────────────────
 
-export async function callSerpApi(params: Record<string, string>): Promise<any> {
-  const startIndex = loadProviderIndex() % PROVIDERS.length;
+/**
+ * `opts.providers` (comma-separated, e.g. "serpapi") restricts THIS call only.
+ * It is how the intelligence layer avoids dead providers without changing what
+ * the SEO agent does. A per-call restriction never reads or writes the shared
+ * rotation state, so it cannot disturb the SEO agent's rotation.
+ */
+export async function callSerpApi(
+  params: Record<string, string>,
+  opts: { providers?: string } = {},
+): Promise<any> {
+  const restricted = !!opts.providers && opts.providers.trim() !== '';
+  const list: Provider[] = restricted ? resolveProviders(opts.providers) : PROVIDERS;
+  const startIndex = restricted ? 0 : loadProviderIndex() % list.length;
 
-  for (let i = 0; i < PROVIDERS.length; i++) {
-    const providerIndex = (startIndex + i) % PROVIDERS.length;
-    const provider = PROVIDERS[providerIndex];
+  for (let i = 0; i < list.length; i++) {
+    const providerIndex = (startIndex + i) % list.length;
+    const provider = list[providerIndex];
 
     try {
       const result = await callProvider(provider, params);
       // Advance rotation so next call uses the next provider
-      saveProviderIndex((providerIndex + 1) % PROVIDERS.length);
+      if (!restricted) saveProviderIndex((providerIndex + 1) % list.length);
+      lastAnsweringProvider = provider;
       console.log(`   ✔ SERP via ${provider}`);
       return result;
     } catch (err: any) {
       const exhausted = err.message === 'ALL_EXHAUSTED' || err.message === 'NO_KEYS' || isExhausted(err);
       if (exhausted) {
         console.warn(`   ⚠️  ${provider} exhausted — trying next provider`);
-        saveProviderIndex((providerIndex + 1) % PROVIDERS.length);
+        if (!restricted) saveProviderIndex((providerIndex + 1) % list.length);
       } else {
         console.warn(`   ⚠️  ${provider} error (${err.message}) — trying next provider`);
       }
     }
   }
 
-  throw new Error('All SERP providers exhausted (SerpAPI + Zenserp + Serpstack). Add credits or new keys.');
+  throw new Error(`All SERP providers exhausted (${list.join(' + ')}). Add credits or new keys.`);
 }

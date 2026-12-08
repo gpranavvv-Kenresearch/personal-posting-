@@ -7,6 +7,8 @@ import 'dotenv/config';
 import { getSheetRowByIndex, saveUnifiedLinkedInResult } from '../sheets/sheets.js';
 import { executeBrowserTool } from '../tools/browserTools.js';
 import { generateLiPost } from '../agents/contentAgentNew.js';
+import { ensureApprovedSocialImage } from '../agents/socialImagePipeline.js';
+import { isPdfMedia } from '../utils/driveDownload.js';
 
 const rowIndexes = process.argv.slice(2).map(n => parseInt(n, 10));
 
@@ -22,7 +24,7 @@ const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
 
   const rows = [];
   for (const idx of rowIndexes) {
-    const row = await getSheetRowByIndex(idx, 'social');
+    const row = await getSheetRowByIndex(idx, 'linkedin');
     if (!row) {
       console.warn(`⚠️  Row ${idx} not found — skipping`);
       continue;
@@ -62,13 +64,15 @@ const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
     console.log(`\n[Row ${idx}] Posting as ${nickname}...`);
 
     try {
+      const currentMedia = (row.sevenSlide || row.imagesUrl || '').trim();
+      const imagePath = await isPdfMedia(currentMedia) ? currentMedia : await ensureApprovedSocialImage(row, 'linkedin');
       const loginResult = await executeBrowserTool('login_linkedin', { nickname });
       if (!loginResult.success) {
         throw new Error(loginResult.error || 'Login failed');
       }
       console.log(`   ✅ Logged in as ${nickname}`);
 
-      const postResult = await executeBrowserTool('post_linkedin', { nickname, postText });
+      const postResult = await executeBrowserTool('post_linkedin_image', { nickname, postText, imagePath, docTitle: row.title });
       if (!postResult.success) {
         throw new Error(postResult.error || 'Post failed');
       }

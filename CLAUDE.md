@@ -122,7 +122,7 @@ npm run linkedin-post    # LinkedIn posting
 
 ## Platforms & Schedule (IST)
 Cron source of truth: `src/scheduler-new.ts` (10:30–18:00 IST, 35 batches/day).
-Browser batches run at most `SLOT_CONCURRENCY` at a time (2, set in `.env`, 2026-10-14), in table order: a batch that runs long delays the later ones instead of piling more Chrome windows on top (RAM). API-only/sheet-only slots (HackMD, Mataroa, Group4/4b) and the summary are not queued. Current slot count is 68 in `DAILY_SLOTS`, not 35.
+Browser batches run at most `SLOT_CONCURRENCY` at a time (3, set in `.env`, 2026-11-18; was 2), in table order: a batch that runs long delays the later ones instead of piling more Chrome windows on top (RAM). API-only/sheet-only slots (HackMD, Mataroa, Group4/4b) and the summary are not queued. Current slot count is 68 in `DAILY_SLOTS`, not 35.
 
 | Platform        | Batches/Day |
 |-----------------|-------------|
@@ -132,7 +132,7 @@ Browser batches run at most `SLOT_CONCURRENCY` at a time (2, set in `.env`, 2026
 | Calisthenics    | 3           |
 | X               | 2           |
 | Naver           | 2           |
-| HackMD          | 2           |
+| HackMD          | 0 (removed from cron 2026-12-07; manual only) |
 | Linkmate        | 2           |
 | Notion          | 2           |
 | Blogger         | 2           |
@@ -145,6 +145,8 @@ Browser batches run at most `SLOT_CONCURRENCY` at a time (2, set in `.env`, 2026
 | Medium          | 1           |
 
 Not yet in cron: Substack, Patreon, Note (agents exist, pending sessions/wiring). Ameba removed.
+
+Distribution Intelligence (merged 2026-11-18, from `abhinav/distribution-intelligence`): `src/intelligence/` measures what happens after posting (GA4/GSC via CSV `npm run intel import-performance`, SERP indexation, Pipedrive) and recommends platforms/interlinks. It is read-only and gated by flags in `.env`. Currently ON (2026-11-25): `FEATURE_INTELLIGENCE`, `FEATURE_INDEXATION_CHECKS`, `FEATURE_OPPORTUNITY_SCORING`, `FEATURE_PLATFORM_INTELLIGENCE`, `FEATURE_CONTENT_INTELLIGENCE`, `FEATURE_INTERLINKING_PROPOSALS` (proposals are for the audit report only). Stay OFF: `FEATURE_GSC_COLLECTION`, `FEATURE_GA4_COLLECTION`, `FEATURE_PIPEDRIVE_COLLECTION` (no API access will be granted), `FEATURE_INTERLINKING_APPLY`, `FEATURE_SCORING_INFLUENCES_ORDER`. `FEATURE_SHADOW_MODE` stays on, and interlink apply needs human approval. GA4/GSC data comes only from CSV exports that Pranav (not Abhinav) provides and imports via `npm run intel import-performance`. Its only cron is 19:30 IST ("Intelligence Cycle" in `scheduler-new.ts`). Never set any other `FEATURE_*` flag or run `--apply` without being asked. Docs: `docs/INTELLIGENCE-RUNBOOK.md`, `docs/ARCHITECTURE-DIAGRAM.md`. Rollback tag: `pre-intel-merge`.
 
 ## Environment Variables
 - `ANTHROPIC_API_KEY` — Claude API

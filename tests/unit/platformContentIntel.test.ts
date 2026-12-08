@@ -14,6 +14,7 @@ import {
 import {
   stripHtml, countWords, fleschReadingEase, extractFeatures, pearson,
   describeCorrelation, saveContentStats, correlateFeatures, refreshOutcomes,
+  collectContentStats,
 } from '../../src/intelligence/contentIntelligence.js';
 import { DEFAULT_THRESHOLDS } from '../../src/intelligence/weights.js';
 import { normaliseUrl } from '../../src/intelligence/indexation.js';
@@ -215,6 +216,52 @@ describe('content stats end to end', () => {
     saveContentStats(db, { url: 'u1', features: extractFeatures({ text: 'a b', title: 'x' }) });
     const out = correlateFeatures(db, 10);
     assert.ok(out.every(c => c.r === null), 'n=1 must not produce a correlation');
+  });
+});
+
+describe('collectContentStats fills content_stats (regression: table was never written)', () => {
+  const P = 'https://www.kenresearch.com/';
+  function perf(url: string, sessions: number) {
+    db.prepare(`INSERT INTO url_performance (url, source, metric_date, metric_scope, sessions, collected_at)
+      VALUES (?,?,?,?,?,?)`).run(url, 'ga4-manual', new Date().toISOString().slice(0, 10), 'url', sessions, nowIso());
+  }
+  const page = (t: string) => `<html><head><title>${t}</title></head><body><h1>${t}</h1><h2>Sub</h2>
+    <p>${'word '.repeat(300)}</p><a href="/x">l</a><img src="a.png"></body></html>`;
+
+  test('saves features, skips failures, ignores other domains, is not repeated', async () => {
+    perf(`${P}a-market`, 50); perf(`${P}b-market`, 10); perf(`${P}broken-market`, 5);
+    perf('https://other.com/z', 99); // outside the prefix: must never be fetched
+    const fetched: string[] = [];
+    const fetchImpl = async (u: string) => {
+      fetched.push(u);
+      if (u.includes('broken')) return { ok: false, status: 404, text: async () => '' };
+      return { ok: true, status: 200, text: async () => page('Top 5 ' + u.slice(-8)) };
+    };
+
+    const r = await collectContentStats(db, { fetchImpl, delayMs: 0 });
+    assert.deepEqual(r, { attempted: 3, saved: 2, failed: 1 });
+    assert.ok(!fetched.some(u => u.includes('other.com')));
+
+    const row: any = db.prepare(`SELECT * FROM content_stats WHERE url = ?`).get(`${P}a-market`);
+    assert.ok(row.word_count >= 300 && row.heading_count === 2 && row.image_count === 1 && row.link_count === 1);
+    assert.equal(row.has_number_in_title, 1);
+
+    // second run: nothing left to do (the failed page is retried, the saved ones are not)
+    const again = await collectContentStats(db, { fetchImpl, delayMs: 0 });
+    assert.deepEqual(again, { attempted: 1, saved: 0, failed: 1 });
+  });
+
+  test('end to end: enough pages give a real correlation instead of n=0', async () => {
+    for (let i = 0; i < 12; i++) perf(`${P}m${i}-market`, i * 10);
+    const fetchImpl = async (u: string) => {
+      const n = Number(u.match(/m(\d+)-market/)![1]);
+      return { ok: true, status: 200, text: async () => `<title>T</title><p>${'word '.repeat(100 + n * 50)}</p>` };
+    };
+    await collectContentStats(db, { fetchImpl, delayMs: 0 });
+    refreshOutcomes(db);
+    const c = correlateFeatures(db, 10).find(x => x.feature === 'word_count' && x.outcome === 'sessions')!;
+    assert.equal(c.n, 12);
+    assert.ok(c.r !== null && c.r > 0.9, `longer pages had more sessions by construction, got r=${c.r}`);
   });
 });
 

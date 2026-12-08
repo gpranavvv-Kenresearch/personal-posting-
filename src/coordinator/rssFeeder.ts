@@ -169,7 +169,15 @@ export async function runNightlyRssFeed(): Promise<void> {
   await feedNewLogic();
   await feedSocialMedia();
 
-  await runGenerationOnly();
+  // Blog + social-image generation is OFF by default (user decision 2026-11-19).
+  // Feeding the sheets above still runs. Turn generation back on with
+  // NIGHTLY_GENERATION_ENABLED=1 in .env, or run it by hand:
+  // node --import=tsx src/tools/runNightlyGeneration.ts (calls runGenerationOnly directly).
+  if (process.env.NIGHTLY_GENERATION_ENABLED === '1') {
+    await runGenerationOnly();
+  } else {
+    console.log('🌙 [Nightly Feed] Blog/image generation skipped (NIGHTLY_GENERATION_ENABLED != 1).');
+  }
 
   console.log('🌙 [Nightly Feed] Complete.');
 }

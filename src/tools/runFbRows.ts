@@ -7,6 +7,7 @@ import 'dotenv/config';
 import { getSheetRowByIndex, saveUnifiedFbResult } from '../sheets/sheets.js';
 import { executeBrowserTool } from '../tools/browserTools.js';
 import { generateFbPost } from '../agents/contentAgentNew.js';
+import { ensureApprovedSocialImage } from '../agents/socialImagePipeline.js';
 
 const rowIndexes = process.argv.slice(2).map(n => parseInt(n, 10));
 
@@ -22,7 +23,7 @@ const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
 
   const rows = [];
   for (const idx of rowIndexes) {
-    const row = await getSheetRowByIndex(idx, 'social');
+    const row = await getSheetRowByIndex(idx, 'facebook');
     if (!row) {
       console.warn(`⚠️  Row ${idx} not found — skipping`);
       continue;
@@ -62,13 +63,14 @@ const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
     console.log(`\n[Row ${idx}] Posting as ${nickname}...`);
 
     try {
+      const imagePath = await ensureApprovedSocialImage(row, 'facebook');
       const loginResult = await executeBrowserTool('login_facebook', { nickname });
       if (!loginResult.success) {
         throw new Error(loginResult.error || 'Login failed');
       }
       console.log(`   ✅ Logged in as ${nickname}`);
 
-      const postResult = await executeBrowserTool('post_facebook', { nickname, postText });
+      const postResult = await executeBrowserTool('post_facebook', { nickname, postText, imagePath });
       if (!postResult.success) {
         throw new Error(postResult.error || 'Post failed');
       }

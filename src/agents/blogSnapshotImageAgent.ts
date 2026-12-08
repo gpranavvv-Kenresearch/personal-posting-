@@ -682,6 +682,7 @@ export async function generateAndUploadSnapshotImage(params: {
   imageData: string;
   driveFolderId?: string;
 }): Promise<{ url: string; fileId: string; metrics: SnapshotMetric[] }> {
+  throw new Error('Image generation is disabled: use existing sheet images for posting');
   const metrics = parseSnapshotMetrics(params.imageData);
   if (metrics.length === 0) {
     throw new Error('No metrics parsed from Image Data — nothing to render.');

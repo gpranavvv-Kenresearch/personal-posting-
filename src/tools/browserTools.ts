@@ -18,7 +18,7 @@ import path from 'node:path';
 import { postToCalisthenics } from '../browser/calisthenics/poster.js';
 import { postToSubstack } from '../browser/substack/poster.js';
 import { loginToSubstack, closeSubstackBrowser, getSubstackAccountByNickname, getActiveSubstackAccount } from '../browser/substack/login.js';
-import { postToHackMD } from '../browser/hackmd/poster.js';
+import { postToHackMDV2 } from '../browser/hackmd/posterV2.js';
 import { loginToHackMD, closeHackMDBrowser } from '../browser/hackmd/login.js';
 import { loginToMedium, closeMediumBrowser } from '../browser/medium/login.js';
 import { postToMedium } from '../browser/medium/poster.js';
@@ -43,7 +43,7 @@ import { postToVelog } from '../browser/velog/poster.js';
 import { loginToCoda, closeCodaBrowser } from '../browser/coda/login.js';
 import { postToCoda } from '../browser/coda/poster.js';
 import { loginToTumblr, closeTumblrBrowser } from '../browser/tumblr/login.js';
-import { postToTumblr } from '../browser/tumblr/poster.js';
+import { postTumblrLink } from '../browser/tumblr/linkPoster.js';
 import { loginToInstapaper, closeInstapaperBrowser } from '../browser/instapaper/login.js';
 import { postToInstapaper } from '../browser/instapaper/poster.js';
 import { loginToRaindrop, closeRaindropBrowser } from '../browser/raindrop/login.js';
@@ -145,8 +145,9 @@ export const BROWSER_TOOLS: Tool[] = [
       properties: {
         nickname: { type: 'string', description: 'Facebook account nickname (must match the login_facebook call)' },
         postText: { type: 'string', description: 'Facebook post text' },
+        imagePath: { type: 'string', description: 'Approved local social infographic image path' },
       },
-      required: ['nickname', 'postText'],
+      required: ['nickname', 'postText', 'imagePath'],
     },
   },
   {
@@ -457,12 +458,13 @@ export const BROWSER_TOOLS: Tool[] = [
   },
   {
     name: 'post_tumblr',
-    description: 'Post a Link post to Tumblr. Must call login_tumblr first.',
+    description: 'Post a report link card and formatted caption to Tumblr. Must call login_tumblr first.',
     input_schema: {
       type: 'object' as const,
       properties: {
         postText: { type: 'string', description: 'Caption text' },
-        targetUrl: { type: 'string', description: 'URL to attach as the Link post (UTM tag added automatically)' },
+        targetUrl: { type: 'string', description: 'Report URL included in the caption with Tumblr UTM tags' },
+        title: { type: 'string', description: 'Report title used for relevant Tumblr tags' },
       },
       required: ['postText', 'targetUrl'],
     },
@@ -673,7 +675,7 @@ export async function executeBrowserTool(toolName: string, input: Record<string,
       return await loginFbTool(input.nickname);
     }
     if (toolName === 'post_facebook') {
-      return await postFbTool(input.nickname, input.postText);
+      return await postFbTool(input.nickname, input.postText, input.imagePath);
     }
     if (toolName === 'login_linkedin') {
       return await loginLiTool(input.nickname);
@@ -785,7 +787,7 @@ export async function executeBrowserTool(toolName: string, input: Record<string,
       return await loginTumblrTool(input.nickname);
     }
     if (toolName === 'post_tumblr') {
-      return await postTumblrTool(input.postText, input.targetUrl);
+      return await postTumblrTool(input.postText, input.targetUrl, input.title);
     }
     if (toolName === 'login_instapaper') {
       return await loginInstapaperTool(input.nickname);
@@ -846,7 +848,7 @@ async function loginXTool(accountHandle: string): Promise<any> {
     }
 
     xPage = await loginToX(account);
-    return { success: true, message: `Logged in to @${account.handle}` };
+    return { success: true, message: `Opened saved X profile for @${account.handle}` };
   } catch (err: any) {
     xPage = null;
     return { error: err.message, success: false };
@@ -861,21 +863,15 @@ async function postTweetTool(tweetText: string, handle: string, imagePath?: stri
     }
 
     // Local path -> unchanged; Google Drive link -> downloaded to temp.
-    // A failed download degrades to a text-only post, like a missing local file.
     let localImage = imagePath;
     if (imagePath) {
-      try {
-        const media = await resolveMediaPath(imagePath);
-        localImage = media.path;
-        cleanupMedia = media.cleanup;
-      } catch (e: any) {
-        console.warn(`   ⚠️ ${e.message} — posting text only`);
-        localImage = undefined;
-      }
+      const media = await resolveMediaPath(imagePath);
+      localImage = media.path;
+      cleanupMedia = media.cleanup;
     }
 
     const result = await postTweet(xPage, tweetText, handle, localImage);
-    return { success: true, tweetUrl: result.tweetUrl, tweetText };
+    return { success: true, tweetUrl: result.tweetUrl, tweetText: result.tweetText };
   } catch (err: any) {
     return { error: err.message, success: false };
   } finally {
@@ -916,18 +912,22 @@ async function loginFbTool(nickname: string): Promise<any> {
   }
 }
 
-async function postFbTool(nickname: string, postText: string): Promise<any> {
+async function postFbTool(nickname: string, postText: string, imagePath: string): Promise<any> {
   const myPage = fbPages.get(nickname);
+  let cleanupMedia = () => {};
   try {
     if (!myPage) {
       return { error: 'Not logged in. Call login_facebook first.', success: false };
     }
 
-    const result = await postToFacebook(myPage, postText);
+    const media = await resolveMediaPath(imagePath);
+    cleanupMedia = media.cleanup;
+    const result = await postToFacebook(myPage, postText, media.path);
     return { success: true, postUrl: result.postUrl, postText: result.postText };
   } catch (err: any) {
     return { error: err.message, success: false };
   } finally {
+    cleanupMedia();
     if (myPage) {
       try {
         await myPage.context().close();
@@ -1087,11 +1087,11 @@ async function postHackmdTool(input: { title: string; htmlContent: string; descr
       return { error: 'Not logged in. Call login_hackmd first.', success: false };
     }
 
-    const result = await postToHackMD(hackmdPage, input.title, input.htmlContent, input.description);
+    // Rebuilt poster (2026-11-26): throws on any failed step, returns only a verified public permalink.
+    const result = await postToHackMDV2(hackmdPage, input.title, input.htmlContent, input.description);
     return {
-      success: result.success,
+      success: true,
       postUrl: result.postUrl,
-      error: result.error,
     };
   } catch (err: any) {
     return { error: err.message, success: false };
@@ -1741,10 +1741,10 @@ async function loginTumblrTool(nickname: string): Promise<any> {
   }
 }
 
-async function postTumblrTool(postText: string, targetUrl: string): Promise<any> {
+async function postTumblrTool(postText: string, targetUrl: string, title = ''): Promise<any> {
   try {
     if (!tumblrPage) return { error: 'Not logged in. Call login_tumblr first.', success: false };
-    const result = await postToTumblr(tumblrPage, postText, targetUrl);
+    const result = await postTumblrLink(tumblrPage, postText, targetUrl, title);
     return { success: result.success, postUrl: result.postUrl };
   } catch (err: any) {
     return { error: err.message, success: false };

@@ -82,8 +82,9 @@ export async function postToHackMDApi(
     const markdown = turndown.turndown(htmlWithUtm);
 
     // Build the full markdown body with title heading
-    // YAML front matter: HackMD publishes notes as "noindex, nofollow" by default
-    // (verified 2026-11-13 on live notes), so override explicitly for SEO.
+    // YAML front matter robots line: tested 2026-11-25 — HackMD adds two "index, follow"
+    // tags for it but KEEPS its own "noindex, nofollow", so it does not make an API note
+    // indexable (see the note below on publishing). Left in place; it is harmless.
     const body = `---\nrobots: index, follow\n---\n\n# ${title}\n\n${markdown}`;
 
     console.log(`   [HackMD API] Creating note: "${title.slice(0, 60)}..."`);
@@ -99,17 +100,13 @@ export async function postToHackMDApi(
     const noteId = note.id;
     console.log(`   [HackMD API] Note created: ${noteId}`);
 
-    // Publish the note so it gets a public permalink
-    try {
-      await apiRequest('PATCH', `/notes/${noteId}`, apiKey, {
-        publishType: 'view',         // publish in view mode
-        readPermission: 'guest',
-      });
-      console.log(`   [HackMD API] Note published`);
-    } catch (pubErr: any) {
-      // Publishing may fail if already published or not supported — the note is still live
-      console.warn(`   [HackMD API] Publish patch failed (note is still accessible): ${pubErr.message}`);
-    }
+    // NOTE (2026-11-25): the API cannot publish a note. PATCH /notes/{id} accepts only
+    // content, title, description, tags, permalink, readPermission, writePermission and
+    // parentFolderId; "publishType" is rejected with 422 (it used to be sent here and
+    // failed on every post). Notes created through the API therefore keep publishedAt=null,
+    // and HackMD serves every such note with <meta name="robots" content="noindex, nofollow">.
+    // Only a note published from HackMD's own UI (publishedAt set) is served as indexable.
+    // The note is still readable by anyone with the link (readPermission 'guest' above).
 
     // Re-fetch to get the updated publishLink
     let finalUrl = buildPublishUrl(note);

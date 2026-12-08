@@ -168,3 +168,102 @@ describe('writeManualImportRows / importManualExportFile — database round trip
     assert.equal(n, 2, 'different source = different row, even for the same url/date');
   });
 });
+
+
+describe('real GA4 Exploration export (comment preamble + Grand total row)', () => {
+  const GA4 = [
+    '# ----------------------------------------',
+    '# Ken Research - GA4',
+    '# Automation exploration-Free form 1',
+    '# 20261113-20261118',
+    '# ----------------------------------------',
+    '',
+    'Landing page,Sessions,Active users,Engaged sessions',
+    ',1025,1027,643,Grand total',
+    '/industry-reports/india-property-management-software-market,18,18,11',
+    '/,12,11,5',
+  ].join('\n');
+
+  test('skips the # preamble, finds the header, and drops the Grand total row', async () => {
+    const { parseManualExport } = await import('../../src/intelligence/collectors/manualImport.js');
+    const r: any = parseManualExport(GA4, { source: 'ga4', metricDate: '2026-11-18' });
+    assert.equal(r.matchedColumns.url, 'Landing page');
+    assert.equal(r.matchedColumns.sessions, 'Sessions');
+    assert.equal(r.rows.length, 2);
+    assert.equal(r.rows[0].url, 'https://www.kenresearch.com/industry-reports/india-property-management-software-market');
+    assert.equal(r.rows[0].sessions, 18);
+    assert.equal(r.rows[0].engaged_sessions, 11);
+    assert.equal(r.rows[1].url, 'https://www.kenresearch.com/');
+    assert.equal(r.rowsSkipped, 1);
+  });
+
+  test('a file without a preamble is unaffected', async () => {
+    const { parseManualExport } = await import('../../src/intelligence/collectors/manualImport.js');
+    const r: any = parseManualExport('Top pages,Clicks,Impressions,CTR,Position\nhttps://www.kenresearch.com/,988,18184,5.43%,10.05',
+      { source: 'gsc', metricDate: '2026-11-18' });
+    assert.equal(r.rows.length, 1);
+    assert.equal(r.rows[0].clicks, 988);
+  });
+});
+
+describe('manually imported GA4/GSC rows are visible to scoring', () => {
+  test('a CSV-imported URL gets real coverage instead of "no signals available"', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'manual-score-test-'));
+    const db = openDb(path.join(dir, 'test.db'));
+    try {
+      const today = new Date().toISOString().slice(0, 10);
+      const url = 'https://www.kenresearch.com/industry-reports/foo-market';
+      fs.writeFileSync(path.join(dir, 'gsc.csv'), 'Top pages,Clicks,Impressions,Position\n' + `${url},12,300,6.5`);
+      fs.writeFileSync(path.join(dir, 'ga4.csv'), 'Landing page,Sessions\n/industry-reports/foo-market,9');
+      importManualExportFile(db, path.join(dir, 'gsc.csv'), { source: 'gsc-manual', metricDate: today });
+      importManualExportFile(db, path.join(dir, 'ga4.csv'), { source: 'ga4-manual', metricDate: today });
+
+      const { gatherSignals } = await import('../../src/intelligence/scoring.js');
+      const sig: any = gatherSignals({ db, reportUrl: url });
+      assert.notEqual(sig.searchDemand, null, 'GSC impressions (gsc-manual) must feed searchDemand');
+      assert.notEqual(sig.rankingOpportunity, null, 'GSC position (gsc-manual) must feed rankingOpportunity');
+      assert.notEqual(sig.historicalTraffic, null, 'GA4 sessions (ga4-manual) must feed historicalTraffic');
+    } finally {
+      db.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('GA4 automation export: key events, (not set), broken UTM paths', () => {
+  const csv = [
+    '# Ken Research - GA4',
+    '',
+    'Landing page,Sessions,Active users,Engaged sessions,Key events,Bounce rate,Engagement rate',
+    ',10,9,5,2,0.5,0.5,Grand total',
+    '(not set),2,0,0,0,1,0',
+    '/industry-reports/foo-market,4,4,3,2,0.25,0.75',
+    '/industry-reports/bar-market&utm_medium=referral&utm_campaign=automation,3,3,2,0,0.3,0.7',
+  ].join('\n');
+
+  test('maps Key events to conversions, skips (not set), repairs the missing "?"', () => {
+    const r: any = parseManualExport(csv, { source: 'ga4-automation', metricDate: '2026-10-31' });
+    assert.equal(r.matchedColumns.conversions, 'Key events');
+    assert.equal(r.rows.length, 2);
+    assert.equal(r.rows[0].url, 'https://www.kenresearch.com/industry-reports/foo-market');
+    assert.equal(r.rows[0].conversions, 2);
+    assert.equal(r.rows[1].url, 'https://www.kenresearch.com/industry-reports/bar-market');
+    assert.ok(r.skippedReasons.some((x: string) => x.includes('(not set)')));
+  });
+
+  test('ga4-automation rows never overwrite ga4-manual rows for the same url/date', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'manual-auto-test-'));
+    const db = openDb(path.join(dir, 'test.db'));
+    try {
+      fs.writeFileSync(path.join(dir, 'all.csv'), 'Landing page,Sessions\n/industry-reports/foo-market,100');
+      fs.writeFileSync(path.join(dir, 'auto.csv'), 'Landing page,Sessions\n/industry-reports/foo-market,4');
+      importManualExportFile(db, path.join(dir, 'all.csv'), { source: 'ga4-manual', metricDate: '2026-10-31' });
+      importManualExportFile(db, path.join(dir, 'auto.csv'), { source: 'ga4-automation', metricDate: '2026-10-31' });
+      const rows = db.prepare('SELECT source, sessions FROM url_performance ORDER BY source').all() as any[];
+      assert.deepEqual(rows.map(r => [r.source, r.sessions]), [['ga4-automation', 4], ['ga4-manual', 100]]);
+    } finally {
+      db.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

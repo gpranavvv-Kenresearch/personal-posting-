@@ -2,6 +2,7 @@ import { Page } from 'playwright';
 import fs from 'node:fs';
 import path from 'node:path';
 import { humanDelay } from '../stagehand.js';
+import { preparePlainSocialPost } from '../../utils/socialText.js';
 import 'dotenv/config';
 
 // ── Image attach ────────────────────────────────────────────────────────────
@@ -14,6 +15,9 @@ import 'dotenv/config';
 // linkedin/imagePoster.ts, for when the raw input isn't directly reachable.
 const FILE_INPUT_SEL = 'input[data-testid="fileInput"]';
 const ADD_MEDIA_BUTTON_SEL = 'button[aria-label="Add photos or video"]';
+const MODERN_FILE_INPUT_SEL = '[role="dialog"] input[type="file"]';
+const MODERN_TEXTAREA_SEL = '[role="dialog"] textarea[aria-label="What\'s happening?"]';
+type ComposerMode = 'legacy' | 'modern';
 
 async function attachImage(page: Page, imagePath: string): Promise<boolean> {
   if (!fs.existsSync(imagePath)) {
@@ -23,8 +27,13 @@ async function attachImage(page: Page, imagePath: string): Promise<boolean> {
   const absImagePath = path.resolve(imagePath);
 
   try {
+    if (await page.waitForSelector(MODERN_FILE_INPUT_SEL, { state: 'attached', timeout: 1500 }).catch(() => null)) {
+      await page.locator(MODERN_FILE_INPUT_SEL).first().setInputFiles(absImagePath);
+      await humanDelay(2500, 3500);
+      return true;
+    }
     const fileInput = page.locator(FILE_INPUT_SEL).first();
-    if (await fileInput.count() > 0) {
+    if (await page.waitForSelector(FILE_INPUT_SEL, { state: 'attached', timeout: 1500 }).catch(() => null)) {
       await fileInput.setInputFiles(absImagePath);
       await humanDelay(2500, 3500); // let the image preview render before typing
       return true;
@@ -76,16 +85,21 @@ async function typeWithVerification(
   page: Page,
   slotIndex: number,
   text: string,
-  maxAttempts = 3
+  maxAttempts = 3,
+  mode: ComposerMode = 'legacy',
 ): Promise<void> {
-  const textarea = page.locator(`[data-testid="tweetTextarea_${slotIndex}"]`).first();
+  const selector = mode === 'modern' ? MODERN_TEXTAREA_SEL : `[data-testid="tweetTextarea_${slotIndex}"]`;
+  await page.waitForSelector(selector, { state: 'visible', timeout: 10000 });
+  const textarea = page.locator(selector).first();
   const expected = normalizeForCompare(text);
 
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     await humanType(page, text);
     await humanDelay(500, 800);
 
-    const actual = normalizeForCompare(await textarea.innerText().catch(() => ''));
+    const actual = normalizeForCompare(mode === 'modern'
+      ? await textarea.inputValue().catch(() => '')
+      : await textarea.innerText().catch(() => ''));
     if (actual === expected) return;
 
     console.log(`   ⚠️ Typed text incomplete/mismatched (attempt ${attempt}/${maxAttempts}) — clearing and retyping...`);
@@ -186,64 +200,86 @@ async function dismissPopups(page: Page): Promise<void> {
   }
 }
 
-async function openTweetComposer(page: Page, xHandle: string): Promise<void> {
-  void xHandle; // kept for call-site compatibility, no longer used for an error message
+async function openTweetComposer(page: Page, xHandle: string): Promise<ComposerMode> {
+  const loginFieldSelector = 'input[autocomplete="username"], input[name="text"], input[placeholder*="Email or username"]';
+  await page.waitForSelector(`${MODERN_TEXTAREA_SEL}, [data-testid="tweetTextarea_0"], ${loginFieldSelector}`, {
+    state: 'visible', timeout: 15000,
+  }).catch(() => {});
+  if (await page.locator(loginFieldSelector).first().isVisible().catch(() => false)) {
+    throw new Error(`X_SESSION_NOT_AUTHENTICATED:${xHandle} — Email or username field appeared; row skipped`);
+  }
+
+  if (await page.locator(MODERN_TEXTAREA_SEL).first().isVisible().catch(() => false)) {
+    await page.locator(MODERN_TEXTAREA_SEL).first().click();
+    return 'modern';
+  }
+
   const inlineComposer = page.locator('[data-testid="tweetTextarea_0"]').first();
-  if (await inlineComposer.isVisible({ timeout: 8000 }).catch(() => false)) {
+  if (await inlineComposer.isVisible().catch(() => false)) {
     await inlineComposer.click();
-    return;
+    return 'legacy';
   }
 
-  // Disabled per explicit instruction — do not click these 4 fallback
-  // trigger buttons (SideNav_NewTweet_Button, /compose/tweet link, role=link
-  // "Post", role=button "Post") when the inline composer isn't immediately
-  // visible. Falls straight through to the direct composer locate below.
-  // const composeTriggers = [
-  //   page.locator('[data-testid="SideNav_NewTweet_Button"]').first(),
-  //   page.locator('a[href="/compose/tweet"]').first(),
-  //   page.getByRole('link', { name: /^post$/i }).first(),
-  //   page.getByRole('button', { name: /^post$/i }).first(),
-  // ];
-  //
-  // for (const trigger of composeTriggers) {
-  //   if (await trigger.isVisible({ timeout: 2000 }).catch(() => false)) {
-  //     await trigger.click({ force: true });
-  //     await humanDelay(1000, 1500);
-  //     break;
-  //   }
-  // }
-
-  const composer = page.locator('[data-testid="tweetTextarea_0"], div[role="textbox"][contenteditable="true"]').first();
-  if (await composer.isVisible({ timeout: 10000 }).catch(() => false)) {
-    await composer.click();
-    return;
+  const outDir = path.resolve('logs', 'x-composer-debug');
+  fs.mkdirSync(outDir, { recursive: true });
+  const debugPath = path.join(outDir, `${xHandle.replace(/[^a-z0-9_-]/gi, '_')}-${Date.now()}.png`);
+  await page.screenshot({ path: debugPath, fullPage: true }).catch(() => {});
+  const url = page.url();
+  const title = await page.title().catch(() => '');
+  if (await page.locator(loginFieldSelector).first().isVisible().catch(() => false)
+    || /^https:\/\/x\.com\/?(?:[?#].*)?$/i.test(url) || url.includes('/i/flow/login')) {
+    throw new Error(`X_SESSION_NOT_AUTHENTICATED:${xHandle} — redirected to ${url}; screenshot: ${debugPath}`);
   }
+  throw new Error(`X_COMPOSER_NOT_FOUND: ${xHandle} at ${url} (${title}); screenshot: ${debugPath}`);
+}
 
-  // No hard failure here — we're already sitting on x.com/home from postTweet's
-  // own navigation. Let the click just no-op instead of throwing, so the
-  // browser stays open and whatever's actually on screen is visible for
-  // inspection rather than getting torn down by a synthetic login check.
-  console.warn('   ⚠️ Tweet composer not found on x.com/home — continuing anyway (nothing was clicked).');
+async function findPublishedTweetUrl(page: Page, tweetText: string): Promise<string> {
+  const profileSelector = 'a[data-testid="AppTabBar_Profile_Link"], a[aria-label="Profile"]';
+  await page.waitForSelector(profileSelector, { state: 'visible', timeout: 10000 });
+  const profileHref = await page.locator(profileSelector).first().getAttribute('href');
+  if (!profileHref) throw new Error('X profile link has no href');
+  await page.goto(new URL(profileHref, 'https://x.com').toString(), { waitUntil: 'commit', timeout: 20000 });
+  await humanDelay(1500, 2200);
+
+  const expectedStart = normalizeForCompare(tweetText).slice(0, 45);
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    await page.waitForSelector('article', { state: 'visible', timeout: 10000 }).catch(() => {});
+    const articles = page.locator('article');
+    const count = Math.min(await articles.count(), 20);
+    for (let index = 0; index < count; index++) {
+      const article = articles.nth(index);
+      const displayed = normalizeForCompare(await article.innerText().catch(() => ''));
+      if (!displayed.includes(expectedStart)) continue;
+      const hrefs = await article.locator('a[href*="/status/"]').evaluateAll(links =>
+        links.map(link => link.getAttribute('href') || ''),
+      );
+      const href = hrefs.find(value => /^\/[^/]+\/status\/\d+/.test(value));
+      if (href) return new URL(href, 'https://x.com').origin + new URL(href, 'https://x.com').pathname;
+    }
+    if (attempt < 3) {
+      await humanDelay(1500, 2200);
+      await page.reload({ waitUntil: 'commit', timeout: 20000 });
+    }
+  }
+  return '';
 }
 
 export async function postTweet(page: Page, tweetText: string, handle?: string, imagePath?: string) {
+  tweetText = preparePlainSocialPost(tweetText);
   const xHandle = handle || process.env.X_HANDLE!;
 
-  console.log('   Navigating to home...');
-  await page.goto('https://x.com/home', { waitUntil: 'domcontentloaded' });
-  await humanDelay(2000, 3000);
-
-  // Dismiss any popups before interacting with the composer
-  await dismissPopups(page).catch(() => {});
-  await humanDelay(500, 800);
+  console.log('   Opening X composer directly...');
+  await page.goto('https://x.com/compose/post', { waitUntil: 'commit', timeout: 20000 });
+  await humanDelay(800, 1200);
 
   console.log('   Opening tweet composer...');
-  await openTweetComposer(page, xHandle);
+  const composerMode = await openTweetComposer(page, xHandle);
   await humanDelay(1000, 1500);
 
   if (imagePath) {
     console.log('   Attaching image...');
     const attached = await attachImage(page, imagePath);
+    if (!attached) throw new Error('X image upload failed; post was not published');
     if (attached) {
       // Uploading the image can shift focus onto the thumbnail's "Add
       // description" (alt-text) overlay instead of leaving it on the main
@@ -251,78 +287,72 @@ export async function postTweet(page: Page, tweetText: string, handle?: string, 
       // the tweet body. Explicitly re-click the real composer box before
       // typing so focus is never ambiguous.
       console.log('   Re-focusing tweet composer after image upload...');
-      await page.locator('[data-testid="tweetTextarea_0"]').first().click({ force: true }).catch(() => {});
+      const editorSelector = composerMode === 'modern' ? MODERN_TEXTAREA_SEL : '[data-testid="tweetTextarea_0"]';
+      await page.waitForSelector(editorSelector, { state: 'visible', timeout: 10000 });
+      await page.locator(editorSelector).first().click({ force: true });
       await humanDelay(500, 800);
     }
   }
 
   console.log('   Typing tweet...');
-  await typeWithVerification(page, 0, tweetText);
+  await typeWithVerification(page, 0, tweetText, 3, composerMode);
   await humanDelay(800, 1200);
 
-  // Check character counter — if over limit, abort and signal for regeneration
-  const counter = await getCharCounter(page);
+  // Fit existing sheet text without generating replacement content. Keep the
+  // report URL and hashtags intact when X's weighted counter differs.
+  let counter = await getCharCounter(page);
   if (counter !== null && counter < 0) {
     const excess = Math.abs(counter);
-    console.log(`   ⚠️ Tweet over limit by ${excess} chars — signalling for regeneration`);
-    // Clear the composer before leaving
+    const shorter = trimTweetContent(tweetText, excess + 1);
+    if (!shorter || shorter === tweetText) throw new Error(`TWEET_OVER_LIMIT:${excess}`);
+    console.log(`   ⚠️ Tweet over limit by ${excess} chars — shortening existing text`);
+    await page.keyboard.press('Escape');
+    await humanDelay(250, 400);
+    const editorSelector = composerMode === 'modern' ? MODERN_TEXTAREA_SEL : '[data-testid="tweetTextarea_0"]';
+    await page.waitForSelector(editorSelector, { state: 'visible', timeout: 5000 });
+    await page.locator(editorSelector).first().click({ force: true });
+    await humanDelay(250, 400);
     await page.keyboard.press('Control+A');
     await humanDelay(200, 300);
     await page.keyboard.press('Backspace');
-    throw new Error(`TWEET_OVER_LIMIT:${excess}`);
+    await humanDelay(300, 500);
+    tweetText = shorter;
+    await typeWithVerification(page, 0, tweetText, 3, composerMode);
+    counter = await getCharCounter(page);
+    if (counter !== null && counter < 0) throw new Error(`TWEET_OVER_LIMIT:${Math.abs(counter)}`);
   }
 
   console.log('   Clicking Post...');
-  // Use keyboard shortcut to post — most reliable method
-  await page.keyboard.down('Control');
-  await page.keyboard.press('Enter');
-  await page.keyboard.up('Control');
-  await humanDelay(1000, 1500);
+  if (composerMode === 'modern') {
+    await page.waitForSelector('[role="dialog"]', { state: 'visible', timeout: 10000 });
+    const postButton = page.getByRole('dialog').getByRole('button', { name: 'Post', exact: true }).first();
+    await postButton.click({ timeout: 30000 });
+    await humanDelay(1000, 1500);
+    await page.waitForSelector('[role="dialog"]', { state: 'hidden', timeout: 30000 });
+  } else {
+    // Legacy composer supports Ctrl+Enter; click only if it stayed open.
+    await page.keyboard.down('Control');
+    await page.keyboard.press('Enter');
+    await page.keyboard.up('Control');
+    await humanDelay(1000, 1500);
 
-  // Fallback — click the black Post button directly
-  const postButton = page.getByRole('button', { name: 'Post', exact: true });
-  if (await postButton.isVisible({ timeout: 3000 }).catch(() => false)) {
-    await postButton.click({ force: true });
+    const postButton = page.getByRole('button', { name: 'Post', exact: true });
+    if (await postButton.isVisible({ timeout: 3000 }).catch(() => false)) {
+      await postButton.click({ force: true });
+    }
   }
   await humanDelay(3000, 3000);
 
-  // Get tweet URL via Share → Copy link.
-  // If share button not found the tweet is still POSTED — return success with empty URL.
-  let tweetUrl = '';
-
-  const getShareUrl = async (): Promise<string> => {
-    const shareBtn = page.locator('button[aria-label="Share post"]').first();
-    await shareBtn.waitFor({ timeout: 5000 });
-    await shareBtn.click({ force: true });
-    await humanDelay(2000, 3000);
-
-    const copyLink = page.locator('span.css-1jxf684').filter({ hasText: 'Copy link' }).first();
-    await copyLink.waitFor({ timeout: 3000 });
-    await copyLink.click({ force: true });
-    await humanDelay(800, 1000);
-
-    return await page.evaluate(() => navigator.clipboard.readText()).catch(() => '');
-  };
-
-  for (let attempt = 1; attempt <= 5; attempt++) {
-    try {
-      console.log(`   Clicking Share post → Copy link (attempt ${attempt}/5)...`);
-      const clip = await getShareUrl();
-      tweetUrl = clip.startsWith('http') ? clip : '';
-      if (tweetUrl) break;
-      console.log(`   ⚠️ Could not read tweet URL — retrying...`);
-      await humanDelay(2000, 3000);
-    } catch (err: any) {
-      console.log(`   ⚠️ Attempt ${attempt} failed: ${err.message?.slice(0, 80)}`);
-      await humanDelay(2000, 3000);
-    }
-  }
-
-  console.log(tweetUrl ? `   Tweet URL: ${tweetUrl}` : '   ⚠️ Share button not found — tweet posted but URL not captured');
+  const tweetUrl = await findPublishedTweetUrl(page, tweetText).catch(err => {
+    console.warn(`   ⚠️ Could not verify new post URL on own profile: ${err.message}`);
+    return '';
+  });
+  console.log(tweetUrl ? `   Verified Tweet URL: ${tweetUrl}` : '   ⚠️ New post URL could not be verified on own profile');
   return { success: true, tweetUrl, tweetText, postedAt: new Date() };
 }
 
 export async function postThread(page: Page, tweets: string[], handle?: string) {
+  tweets = tweets.map(preparePlainSocialPost);
   const xHandle = handle || process.env.X_HANDLE!;
 
   if (!tweets.length) throw new Error('postThread: tweets array is empty');

@@ -132,7 +132,15 @@ function buildStages(opts: CycleOptions): Stage[] {
         const m: any = await import('./indexation.js');
         const fn = m.checkIndexation ?? m.default?.checkIndexation;
         if (typeof fn !== 'function') return 'checkIndexation unavailable — skipped';
-        return summarise(await fn({ db, limit: opts.indexationLimit ?? 50 }), 'checked');
+        // checkIndexation() only checks the URLs it is handed; without `urls` it
+        // considers nothing, so this stage used to be a silent no-op. Hand it the
+        // priority-ordered candidate pool (LinkedIn, Pulse, Medium, HackMD,
+        // Blogger first). The nightly default is small (10) because SERP credits
+        // are shared with the SEO agent; the CLI's --limit is for bigger runs.
+        const limit = opts.indexationLimit ?? 10;
+        const rep: any = await import('./reporting.js');
+        const urls = rep.recentPublishedPosts(db, Math.min(Math.max(limit * 20, 500), 5000), m.INDEXATION_PRIORITY_PLATFORMS ?? []);
+        return summarise(await fn({ db, urls, limit }), 'checked');
       },
     },
     {
@@ -159,6 +167,18 @@ function buildStages(opts: CycleOptions): Stage[] {
         const drop = verdicts.filter(v => v.recommendation === 'consider-dropping').length;
         const thin = verdicts.filter(v => v.recommendation === 'insufficient-data').length;
         return `${verdicts.length} platforms: ${drop} flagged, ${thin} lacking data`;
+      },
+    },
+    {
+      name: 'content-features',
+      flag: 'CONTENT_INTELLIGENCE',
+      run: async db => {
+        const { collectContentStats, collectPlatformContentStats } = await import('./contentIntelligence.js');
+        const r = await collectContentStats(db);
+        // Posted pages on the public article platforms, for the platform-wise report.
+        // Small nightly sample (5 per platform) so one cycle stays short.
+        const p = await collectPlatformContentStats(db, { perPlatform: 5 });
+        return `${r.saved} report pages + ${p.saved} platform posts analysed, ${r.failed + p.failed} failed (of ${r.attempted + p.attempted})`;
       },
     },
     {

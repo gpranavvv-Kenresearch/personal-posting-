@@ -6,7 +6,7 @@ import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { resolveSheetId, parseKenEnv, isProductionId, maskId } from '../../src/config/sheetIds.js';
 
-const PROD_MAIN = '1p_N3zzJbUx-7t8sjuAtbQsHaUfVmYxytQU_gDd2MGwQ';
+const PROD_MAIN = '17a89KV5Ae0elEk9MQ2kVBsL4taIC-zs-Z6wsF3rI6d4';
 const PROD_DIST = '1ZbEcDaK-zb6U1SK1P23UIjezN5NGdy3R15r9W-glVlU';
 const DEV_ID = '1DEVdevDEVdevDEVdevDEVdevDEVdevDEVdevDEVdev';
 
@@ -27,7 +27,7 @@ describe('KEN_ENV strict validation', () => {
 });
 
 describe('production mode', () => {
-  test('no env set resolves to the exact historical production id', () => {
+  test('no env set resolves to the configured production id', () => {
     assert.equal(resolveSheetId('MAIN_SHEET_ID', PROD_MAIN, {}, 'production'), PROD_MAIN);
     assert.equal(resolveSheetId('DISTRIBUTED_URL_SHEET_ID', PROD_DIST, {}, 'production'), PROD_DIST);
   });

@@ -53,7 +53,7 @@ export async function runXAgent(params: {
     sanityIssues: params.sanityIssues,
   };
 
-  // Step 1: Login
+  // Open the saved profile. The poster skips if the X login field appears.
   const loginResult = await executeBrowserTool('login_x', {
     accountHandle: params.accountHandle,
   });
@@ -80,5 +80,6 @@ export async function runXAgent(params: {
     ...base,
     success: true,
     tweetUrl: postResult.tweetUrl,
+    tweetText: postResult.tweetText || params.tweetText,
   };
 }

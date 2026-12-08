@@ -14,6 +14,7 @@
 import type { DB } from './db.js';
 import { nowIso, daysAgo } from './db.js';
 import { enabled } from './flags.js';
+import { normaliseUrl } from './indexation.js';
 
 export interface ContentFeatures {
   wordCount: number;
@@ -198,6 +199,246 @@ export function saveContentStats(
   return Number(r.lastInsertRowid);
 }
 
+export interface CollectContentOptions {
+  /** Max pages to fetch per call. Keeps one cycle short and polite to the site. */
+  limit?: number;
+  /** Only URLs under this prefix are fetched (the report pages we measure). */
+  urlPrefix?: string;
+  /** Injectable for tests; defaults to global fetch. */
+  fetchImpl?: (url: string, init?: any) => Promise<{ ok: boolean; status: number; text(): Promise<string> }>;
+  timeoutMs?: number;
+  delayMs?: number;
+}
+
+export interface CollectContentResult { attempted: number; saved: number; failed: number }
+
+function pageTitle(html: string): string {
+  const m = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+  return m ? stripHtml(m[1]) : '';
+}
+
+/**
+ * Fill content_stats. Nothing else writes this table, so without this step the
+ * content correlation report is permanently empty (n=0).
+ *
+ * Picks report URLs that already have performance data but no content_stats
+ * row yet, in RANDOM order — taking the top pages by traffic would only ever
+ * sample winners and bias every correlation. Fetches each public page, extracts
+ * features, stores them. A page that fails to load is counted and skipped; it
+ * never aborts the batch. Read-only HTTP GET: nothing is posted or changed.
+ */
+export async function collectContentStats(db: DB, opts: CollectContentOptions = {}): Promise<CollectContentResult> {
+  const limit = opts.limit ?? 100;
+  const prefix = opts.urlPrefix ?? 'https://www.kenresearch.com/';
+  const doFetch = opts.fetchImpl ?? ((u: string, init?: any) => fetch(u, init) as any);
+  const timeoutMs = opts.timeoutMs ?? 15000;
+  const delayMs = opts.delayMs ?? 300;
+
+  const urls = (db.prepare(
+    `SELECT DISTINCT p.url AS url
+       FROM url_performance p
+      WHERE p.metric_scope = 'url'
+        AND p.url LIKE ? || '%'
+        AND NOT EXISTS (SELECT 1 FROM content_stats c WHERE c.url = p.url)
+      ORDER BY random()
+      LIMIT ?`
+  ).all(prefix, limit) as any[]).map(r => r.url as string);
+
+  const res: CollectContentResult = { attempted: 0, saved: 0, failed: 0 };
+
+  for (const url of urls) {
+    res.attempted++;
+    try {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+      let html: string;
+      try {
+        const r = await doFetch(url, { signal: ctrl.signal, headers: { 'User-Agent': 'KenResearchContentAudit/1.0' } });
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        html = await r.text();
+      } finally {
+        clearTimeout(timer);
+      }
+      const features = extractFeatures({ html, title: pageTitle(html) });
+      if (features.wordCount === 0) throw new Error('empty page');
+      saveContentStats(db, { url, platform: 'kenresearch', features });
+      res.saved++;
+    } catch {
+      res.failed++;
+    }
+    if (delayMs > 0) await new Promise(r => setTimeout(r, delayMs));
+  }
+  return res;
+}
+
+// ── Platform-wise: features of posts on each platform vs "is it indexed" ──────
+//
+// Per-post sessions do not exist (GA4 gives platform totals, not per post), so the
+// only per-post outcome we hold is indexation (indexation_checks). Features are
+// read from the LIVE posted page, which also backfills history: no article text
+// needs to have been stored at post time.
+
+/** Public article platforms whose posted pages can be fetched without a login. */
+export const PLATFORM_CONTENT_DEFAULTS = [
+  'medium', 'hackmd', 'blogger', 'mataroa', 'velog', 'note', 'devto', 'wordpress', 'tistory', 'linkedin-pulse',
+] as const;
+
+export interface CollectPlatformOptions extends CollectContentOptions {
+  platforms?: readonly string[];
+  /** Max pages fetched per platform per call. */
+  perPlatform?: number;
+}
+
+export interface CollectPlatformResult {
+  perPlatform: Record<string, CollectContentResult>;
+  attempted: number; saved: number; failed: number;
+}
+
+/**
+ * Fetch posted pages (published_posts.published_url) that have no content_stats
+ * row yet, extract features, store them tagged with their platform. Random order,
+ * per-platform cap, failures counted and skipped. Read-only HTTP GET.
+ */
+export async function collectPlatformContentStats(db: DB, opts: CollectPlatformOptions = {}): Promise<CollectPlatformResult> {
+  const platforms = opts.platforms ?? PLATFORM_CONTENT_DEFAULTS;
+  const perPlatform = opts.perPlatform ?? 20;
+  const doFetch = opts.fetchImpl ?? ((u: string, init?: any) => fetch(u, init) as any);
+  const timeoutMs = opts.timeoutMs ?? 15000;
+  const delayMs = opts.delayMs ?? 300;
+
+  const total: CollectPlatformResult = { perPlatform: {}, attempted: 0, saved: 0, failed: 0 };
+
+  for (const platform of platforms) {
+    const res: CollectContentResult = { attempted: 0, saved: 0, failed: 0 };
+    const posts = db.prepare(
+      `SELECT p.id AS id, p.published_url AS url
+         FROM published_posts p
+        WHERE lower(p.platform) = ?
+          AND p.published_url LIKE 'http%'
+          AND NOT EXISTS (SELECT 1 FROM content_stats c WHERE c.url = p.published_url)
+        ORDER BY random()
+        LIMIT ?`
+    ).all(platform, perPlatform) as any[];
+
+    for (const post of posts) {
+      res.attempted++;
+      try {
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+        let html: string;
+        try {
+          const r = await doFetch(post.url, { signal: ctrl.signal, headers: { 'User-Agent': 'KenResearchContentAudit/1.0' } });
+          if (!r.ok) throw new Error(`HTTP ${r.status}`);
+          html = await r.text();
+        } finally {
+          clearTimeout(timer);
+        }
+        const features = extractFeatures({ html, title: pageTitle(html) });
+        if (features.wordCount === 0) throw new Error('empty page');
+        saveContentStats(db, { url: post.url, platform, publishedPostId: post.id, features });
+        res.saved++;
+      } catch {
+        res.failed++;
+      }
+      if (delayMs > 0) await new Promise(r => setTimeout(r, delayMs));
+    }
+    total.perPlatform[platform] = res;
+    total.attempted += res.attempted; total.saved += res.saved; total.failed += res.failed;
+  }
+  return total;
+}
+
+export type PlatformContentStatus = 'ok' | 'insufficient-data' | 'no-variation';
+
+export interface PlatformContentReport {
+  platform: string;
+  /** Pages with extracted features. */
+  pages: number;
+  /** Pages that also have a definite indexation result (indexed / not indexed). */
+  withOutcome: number;
+  indexed: number;
+  status: PlatformContentStatus;
+  /** Why there is (or is not) a correlation to show. */
+  note: string;
+  correlations: Array<{ feature: string; r: number | null; interpretation: string }>;
+}
+
+/**
+ * Per platform: correlate each content feature with "post is indexed" (1/0).
+ * Observational only. Two honest refusals: fewer than `minN` posts with an
+ * outcome, or an outcome with no variation (all indexed / none indexed) where a
+ * correlation does not exist, however many pages there are.
+ */
+export function correlateByPlatform(db: DB, minN = 30): PlatformContentReport[] {
+  const rows = db.prepare(
+    `SELECT platform, url, word_count, heading_count, link_count, image_count, title_length, readability
+       FROM content_stats
+      WHERE platform IS NOT NULL AND platform <> 'kenresearch'`
+  ).all() as any[];
+
+  const latest = new Map<string, string>();
+  for (const r of db.prepare(
+    `SELECT url, status FROM indexation_checks ORDER BY checked_at ASC`
+  ).all() as any[]) {
+    latest.set(normaliseUrl(r.url), r.status);
+  }
+
+  const byPlatform = new Map<string, any[]>();
+  for (const r of rows) {
+    if (!byPlatform.has(r.platform)) byPlatform.set(r.platform, []);
+    byPlatform.get(r.platform)!.push(r);
+  }
+
+  const out: PlatformContentReport[] = [];
+  for (const [platform, list] of [...byPlatform.entries()].sort((a, b) => b[1].length - a[1].length)) {
+    const usable = list
+      .map(r => ({ r, status: latest.get(normaliseUrl(r.url)) }))
+      .filter(x => x.status === 'indexed' || x.status === 'not_indexed');
+    const indexed = usable.filter(x => x.status === 'indexed').length;
+    const rep: PlatformContentReport = {
+      platform, pages: list.length, withOutcome: usable.length, indexed,
+      status: 'ok', note: '', correlations: [],
+    };
+
+    if (usable.length < minN) {
+      rep.status = 'insufficient-data';
+      rep.note = `only ${usable.length} post(s) with an indexation result (need ${minN})`;
+    } else if (indexed === 0 || indexed === usable.length) {
+      rep.status = 'no-variation';
+      rep.note = `${indexed} of ${usable.length} posts indexed — the outcome never varies, so no content trait can be correlated with it`;
+    } else {
+      rep.note = `${indexed} of ${usable.length} posts indexed (observational, not causal)`;
+      const y = usable.map(x => (x.status === 'indexed' ? 1 : 0));
+      for (const feature of FEATURE_COLUMNS) {
+        const xs = usable.map(x => Number(x.r[feature]));
+        const r = pearson(xs, y, minN);
+        rep.correlations.push({ feature, r, interpretation: describeCorrelation(r, usable.length) });
+      }
+      rep.correlations.sort((a, b) => Math.abs(b.r ?? 0) - Math.abs(a.r ?? 0));
+    }
+    out.push(rep);
+  }
+  return out;
+}
+
+export function formatPlatformContentReport(reports: PlatformContentReport[]): string {
+  if (!reports.length) {
+    return 'No platform content analysed yet. Run: npm run intel -- content --collect';
+  }
+  const lines = ['PLATFORM-WISE CONTENT vs "IS THE POST INDEXED"', ''];
+  for (const p of reports) {
+    lines.push(`${p.platform}  (${p.pages} pages fetched, ${p.withOutcome} with an indexation result)`);
+    lines.push(`   ${p.status === 'ok' ? '' : `[${p.status}] `}${p.note}`);
+    for (const c of p.correlations.filter(c => c.r !== null).slice(0, 6)) {
+      lines.push(`   ${c.feature.padEnd(16)} -> indexed  ${c.interpretation}`);
+    }
+    lines.push('');
+  }
+  lines.push('CAVEAT: correlations on observational data, not causes. The outcome is indexation');
+  lines.push('(per-post sessions are not available). Pages are the live posted pages, fetched read-only.');
+  return lines.join('\n');
+}
+
 /**
  * Backfill the 30-day outcome columns from url_performance and leads, so the
  * correlation has something to correlate against.
@@ -216,6 +457,16 @@ export function refreshOutcomes(db: DB, windowDays = 30): number {
     const leads = db.prepare(
       `SELECT COUNT(*) AS c FROM leads WHERE landing_url = ? AND created_at >= ?`
     ).get(row.url, since) as any;
+
+    // A URL with no performance rows AT ALL (e.g. a post on another platform: GA4
+    // gives platform totals, not per-post traffic) has an UNKNOWN outcome, not a
+    // zero one. NULL keeps it out of the correlation instead of dragging r to 0.
+    const hasAnyPerf = !!db.prepare('SELECT 1 FROM url_performance WHERE url = ? LIMIT 1').get(row.url);
+    if (!hasAnyPerf) {
+      db.prepare('UPDATE content_stats SET sessions_30d = NULL, clicks_30d = NULL, leads_30d = NULL WHERE id = ?').run(row.id);
+      updated++;
+      continue;
+    }
 
     db.prepare(
       'UPDATE content_stats SET sessions_30d = ?, clicks_30d = ?, leads_30d = ? WHERE id = ?'

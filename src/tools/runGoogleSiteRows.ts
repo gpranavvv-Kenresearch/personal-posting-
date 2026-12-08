@@ -18,7 +18,7 @@ if (!fromRow || !toRow) {
 (async () => {
   for (let i = fromRow; i <= toRow; i++) {
     console.log(`\n========== Row ${i} ==========`);
-    const row = await getSheetRowByIndex(i, 'blog');
+    const row = await getSheetRowByIndex(i, 'googleSites');
     if (!row) { console.warn(`Row ${i} not found, skipping`); continue; }
 
     console.log(`   Title   : ${row.title?.slice(0, 70)}`);

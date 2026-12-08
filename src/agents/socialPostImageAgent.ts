@@ -1,6 +1,6 @@
 /**
- * socialPostImageAgent.ts — generate a simple branded social-card image (for
- * an FB/LinkedIn/X TEXT post, not a blog article) via ChatGPT (DALL-E 3),
+ * socialPostImageAgent.ts — generate an approved infographic for social posts
+ * via the saved ChatGPT session,
  * driving the user's own logged-in ChatGPT session, then save it to local
  * disk only. Separate from blogImageAgent.ts, which produces the heavier
  * research-driven editorial cover image used on the blog article itself.
@@ -18,6 +18,7 @@ import path from 'path';
 import { sessionDirForAccount, recordChatGptFailure, recordChatGptSuccess } from '../config/chatGptAccountTracker.js';
 import { killChromeForProfile } from '../utils/killChrome.js';
 import { pasteIntoChatGptComposer, dismissBlockingModals } from '../utils/chatgptComposer.js';
+import { buildApprovedSocialImagePrompt } from './socialImagePrompt.js';
 
 // Matches both the old #prompt-textarea id and the new UI's bare
 // div.ProseMirror composer (no id) — see the comment on the canonical
@@ -39,189 +40,8 @@ const SEND_SELECTORS = [
   'button[aria-label*="Send"]',
 ];
 
-// Premium editorial-consulting stat card (McKinsey/BCG-style executive insight
-// card), not a marketing infographic. Since the flow only supplies a report
-// title + URL, the "MARKET INPUTS" fields are filled in by ChatGPT's own
-// research directive up front rather than being pre-typed placeholders — same
-// self-research pattern blogImageAgent.ts uses for its cover image.
-function buildSocialPostImagePrompt(title: string, reportUrl: string): string {
-  return `Act as a senior editorial designer creating a premium market intelligence visual for Ken Research, a global market research and consulting firm.
-
-Create a square LinkedIn executive insight card (1080x1080 px) inspired by consulting reports from McKinsey, BCG, and investor research publications.
-
-The design must feel like a strategic business insight, not a marketing infographic.
-
-RESEARCH FIRST (do this before designing — do not display the research itself in the image):
-Using the report below, independently research and determine every field listed under MARKET INPUTS. Use the Reference Report URL as the primary source; if more detail is needed, use only official government/regulatory bodies or industry associations. Never fabricate a number, and never cite or name any competitor market-research or consulting firm as a source. If no reliable figure can be verified, use a concise qualitative trend statement instead of inventing one.
-
-Report Title: "${title}"
-${reportUrl ? `Reference Report URL: "${reportUrl}"` : ''}
-
-MARKET INPUTS (determine each of these yourself from the research above):
-
-Market:
-the market/report name
-
-Region:
-the market's geographic scope
-
-Industry Theme:
-the sector/category this market belongs to
-
-Headline:
-one sharp, executive-style main insight headline (not a repeat of the title)
-
-Supporting Statement:
-one secondary insight sentence
-
-Primary Statistic:
-the single most important verified number (market size, CAGR, or forecast value)
-
-Statistic Context:
-a short explanation of what that number means (e.g. "Market size by 2034")
-
-Supporting Metrics:
-2-3 small verified supporting data points
-
-Accent Color:
-pick per the Color Rule below, matched to the Industry Theme
-
-Visual Metaphor:
-an industry-appropriate hero visual concept (see examples below)
-
----
-
-DESIGN STYLE:
-
-Create a premium editorial consulting layout.
-
-Background:
-- Soft ivory / warm white paper background
-- Minimal texture
-- Clean premium appearance
-- Large negative space
-
-Typography:
-- Large elegant serif headline
-- Dark navy text
-- Editorial magazine style
-- Sentence case
-- Strong hierarchy
-
-Headline placement:
-- Left aligned
-- Upper left section
-- Occupy approximately 35-40% of canvas
-- Maximum 4 lines
-
-Supporting text:
-- Smaller modern sans-serif
-- Positioned below headline
-- Clear and minimal
-
-Hero visual:
-- Place industry-relevant image on the right side
-- Use realistic photography mixed with editorial illustration
-- Soft fade into background
-- Premium consulting report style
-
-Examples:
-Healthcare:
-hospital, medical device, diagnostics, wearable technology
-
-Automotive:
-factory, robotics, vehicles, manufacturing floor
-
-Logistics:
-ports, warehouse, trucks, supply chain routes
-
-Fintech:
-banking infrastructure, digital payments, financial networks
-
-DATA DESIGN:
-
-Display the primary statistic as the strongest visual element.
-
-Example:
-
-"$4.4 Billion"
-
-with smaller text:
-
-"Market size by 2034"
-
-Do not create charts unless specifically requested.
-
-Avoid:
-- dashboards
-- multiple cards
-- dense tables
-- excessive icons
-
-INSIGHT BOX:
-
-Add a thin bordered bottom section containing the Key Business Takeaway (one sentence, determined from your research above).
-
-Style:
-- Minimal
-- Executive summary feeling
-- Dark navy text
-- Small accent highlight
-
-COLOR RULE:
-
-Change accent colors according to industry.
-
-Healthcare:
-teal / medical green
-
-Automotive:
-red / orange
-
-Logistics:
-blue / cyan
-
-Energy:
-orange / green
-
-Technology:
-purple / electric blue
-
-BRANDING:
-
-Add only:
-"KEN RESEARCH"
-
-Small placement:
-bottom right corner.
-
-No other logos.
-No competitor names.
-No watermarks.
-
-QUALITY RULES:
-
-The image should look like a CEO LinkedIn post.
-
-Prioritize:
-- clarity within 3 seconds
-- premium consulting aesthetic
-- strong typography
-- whitespace
-- one memorable insight
-
-Avoid:
-- Canva template feeling
-- generic stock graphics
-- crowded layouts
-- colorful infographic style
-- excessive text
-
-Output:
-1080x1080 high-resolution professional social media graphic. Return only the completed image — no explanation, no research table, no design rationale.`;
-}
-
-async function findGeneratedImage(page: Page, timeout = 3 * 60 * 1000): Promise<{ src: string; naturalWidth: number; naturalHeight: number }> {
+// The default prompt comes from one of the two approved infographic templates.
+async function findGeneratedImage(page: Page, timeout = 10 * 60 * 1000): Promise<{ src: string; naturalWidth: number; naturalHeight: number }> {
   const deadline = Date.now() + timeout;
   const started = Date.now();
   let lastLogAt = 0;
@@ -295,9 +115,10 @@ export async function generateSocialPostImageLocalOnly(params: {
   outputDir?: string;
   customPrompt?: string; // replaces the branded stat-card prompt (used by the Reddit POV image)
 }): Promise<string> {
+  throw new Error('Image generation is disabled: use an existing sheet image for posting');
   const accountName = params.accountHandle || DEFAULT_ACCOUNT;
   const outputDir = params.outputDir || DEFAULT_OUTPUT_DIR;
-  const prompt = params.customPrompt || buildSocialPostImagePrompt(params.title, params.reportUrl || '');
+  const prompt = params.customPrompt || buildApprovedSocialImagePrompt(params.title, params.reportUrl || '').prompt;
 
   fs.mkdirSync(outputDir, { recursive: true });
 

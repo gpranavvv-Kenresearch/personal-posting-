@@ -15,7 +15,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { openDb, type DB } from '../../src/intelligence/db.js';
-import { buildDashboardData, renderDashboardHtml, writeDashboard } from '../../src/intelligence/dashboard.js';
+import { buildDashboardData, buildVerification, renderDashboardHtml, writeDashboard } from '../../src/intelligence/dashboard.js';
 
 describe('dashboard', () => {
   let dir: string;
@@ -103,5 +103,31 @@ describe('dashboard', () => {
     writeDashboard(data, outFile);
     assert.equal(fs.existsSync(outFile), true);
     assert.match(fs.readFileSync(outFile, 'utf8'), /Distribution Tracker/);
+  });
+});
+
+describe('dashboard proof section', () => {
+  test('buildVerification reports recorded runs, missed days and coverage from the database', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ken-dash-proof-'));
+    const db = openDb(path.join(dir, 'x.db'));
+    try {
+      const ins = db.prepare(`INSERT INTO collection_runs (collector, started_at, finished_at, rows_written, status) VALUES (?,?,?,?,?)`);
+      ins.run('indexation', '2026-11-23T14:00:00.000Z', '2026-11-23T14:00:30.000Z', 10, 'ok');
+      ins.run('indexation', '2026-11-25T14:00:00.000Z', '2026-11-25T14:00:30.000Z', 7, 'ok');
+      db.prepare(`INSERT INTO opportunity_scores (report_url, scored_at, score, components, weights_version, shadow) VALUES (?,?,?,?,?,?)`)
+        .run('https://x/r', '2026-11-25T09:00:00.000Z', 0.4,
+          JSON.stringify({ components: [
+            { signal: 'a', weight: 0.7, missing: false },
+            { signal: 'b', weight: 0.3, missing: true },
+          ] }), 'v0', 1);
+
+      const v = buildVerification(db, new Date('2026-11-25T20:00:00.000Z'));
+      assert.deepEqual(v.cycleDaysSeen, ['2026-11-23', '2026-11-25']);
+      assert.ok(v.cycleDaysMissing.includes('2026-11-24'), 'a day with no recorded run must be listed as missing');
+      assert.equal(v.runs.find(r => r.collector === 'indexation')!.lastRows, 7, 'last run, not first');
+      assert.equal(v.scoredReports, 1);
+      assert.equal(v.coverageBuckets.find(b => b.bucket === '60%+')!.reports, 1);
+      assert.equal(v.contentPagesAnalysed, 0);
+    } finally { db.close(); fs.rmSync(dir, { recursive: true, force: true }); }
   });
 });

@@ -21,7 +21,7 @@ export const colLetter = (i: number): string => { let n = i + 1, s = ''; while (
 export const LAST_COL = 'AZ';
 export const emptyRow = (): string[] => new Array(Math.max(...Object.values(COL)) + 1).fill('');
 
-// One angle x one subject style = a distinct email for every person in an industry (8 x 5 = 40 combinations).
+// One angle x one subject style = a distinct email for every person in an industry (20 x 5 = 100 combinations).
 export const ANGLES = [
   'market-size momentum and the forecast trajectory',
   'the fastest-growing segment and what is driving it',
@@ -31,6 +31,18 @@ export const ANGLES = [
   'cost pressure, supply-chain shifts and margin implications',
   'competitive landscape, consolidation and new entrants',
   'investment appetite, risk and where value is concentrating',
+  'shifting consumer preferences and demand patterns',
+  'channel mix: retail, foodservice, e-commerce and delivery economics',
+  'import/export flows and trade dependencies',
+  'pricing power, premiumisation and value-tier trade-offs',
+  'sustainability, packaging and ESG pressure',
+  'health, wellness and reformulation trends',
+  'local manufacturing, capacity expansion and localisation',
+  'private label versus branded competition',
+  'raw-material volatility and sourcing resilience',
+  'urbanisation, income growth and population-driven demand',
+  'product innovation, new launches and portfolio gaps',
+  'M&A, partnerships and market-entry options for newcomers',
 ];
 export const STYLES = [
   'a statistic-led subject line',

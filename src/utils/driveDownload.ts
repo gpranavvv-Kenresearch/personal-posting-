@@ -43,6 +43,17 @@ function getDriveClient() {
   return google.drive({ version: 'v3', auth });
 }
 
+/** Check a LinkedIn media source before replacing a carousel PDF with a social image. */
+export async function isPdfMedia(value: string): Promise<boolean> {
+  const raw = (value ?? '').trim();
+  if (!raw) return false;
+  if (!isDriveUrl(raw)) return /\.pdf(?:[?#]|$)/i.test(raw);
+  const fileId = parseDriveFileId(raw);
+  if (!fileId) throw new Error(`Could not read a file ID from Drive link: ${raw}`);
+  const response = await getDriveClient().files.get({ fileId, fields: 'mimeType,name', supportsAllDrives: true });
+  return response.data.mimeType === 'application/pdf' || /\.pdf$/i.test(response.data.name || '');
+}
+
 export async function resolveMediaPath(value: string): Promise<ResolvedMedia> {
   const raw = (value ?? '').trim();
   if (!raw) return { path: raw, cleanup: () => {} };

@@ -413,3 +413,233 @@
 - Verification: native `schtasks.exe /Query` reports both retained tasks as `Disabled` with `Next Run Time: N/A`.
 - Later user request: permanently deleted both Windows task registrations. Also stopped the already-running task-launched trees: branding `bulk_generate.py --count 20` (including its `run_one.py`, ChatGPT driver, Playwright and Chrome children) and the X posting `node --import=tsx src/index.ts` daemon (including its keep-awake and browser children).
 - Final verification: both `schtasks.exe /Query` calls return “cannot find the file specified”, and no matching scheduler/generator Node or Python process remains. The `.scheduler` install/launcher files are retained for audit/reinstallation; Codex automations are unchanged.
+
+## 2026-11-18 - Merged abhinav/distribution-intelligence (code only, all features OFF)
+- Change: merged origin/abhinav/distribution-intelligence into master (merge commit fd0c04d, rollback tag `pre-intel-merge` = f232480). Adds src/intelligence/ (collectors, scoring, platform match, interlink proposals, CLI `npm run intel`), tab lock (src/config/tabGuard.ts, sheetIds.ts), state backup/restore, tests, docs and ai-employee/. Only conflict was .gitignore (kept both sides; new runtime dirs root-anchored so src/dashboard/ stays trackable).
+- Behaviour: nothing changes until a FEATURE_* flag is set. scheduler-new.ts gained one cron, 19:30 IST "Intelligence Cycle", which returns immediately while FEATURE_INTELLIGENCE is unset. src/sheets/sheets.ts now takes sheet IDs from config/sheetIds.ts (resolves to the same production IDs when KEN_ENV=production) and wraps the Sheets client in guardSheetsClient (returns the client unchanged unless the tab lock is active).
+- Verification: 769/769 unit tests pass; tsc shows the same 17 pre-existing errors before and after (no new ones); posting code in src/coordinator, src/browser, src/agents unchanged; live folder loads sheets, scheduler and runIntelligenceCycle with no errors. Running daemon was NOT restarted - it keeps the old code until its next start.
+- Rollback: `git reset --hard pre-intel-merge`.
+- Not done: no FEATURE_* flags enabled; no GA4/GSC data imported; encrypted session backup zip still pending.
+
+## 2026-11-18 (later) - Intelligence index-check: SerpAPI-only, LinkedIn canonical URLs, priority order, npm flag swallowing
+- SERP providers: new `SERP_PROVIDERS` env (src/config/serpApiClient.ts). `.env` now has SERP_PROVIDERS=serpapi (Zenserp keys 4/4 exhausted, Serpstack times out). Unset = all three as before. NOTE: the client is shared with the live SEO agent, so once the daemon restarts the SEO agent is SerpAPI-only too. On 2026-11-18 all 12 SerpAPI keys reported exhausted during index-check - watch SEO agent after restart; remove the line to restore the fallback.
+- Provider label bug: indexation.ts inferred the answering provider from provider-rotation.json assuming 3 providers, so rows 7-25 of indexation_checks are mislabelled "serpstack" (they were SerpAPI). Now serpApiClient.getLastSerpProvider() is used. Old rows left as they are.
+- LinkedIn: all 150 published LinkedIn URLs are /feed/update/urn:li:activity:... which robots.txt hides from Google, so they could never show as indexed. index-check now resolves each to its canonical /posts/... URL (plain GET, <link rel="canonical">, read-only, nothing written to any sheet) and checks that. Unresolvable -> 'unknown', never 'not_indexed', no SERP credit spent.
+- Priority: index-check order is linkedin, linkedin-pulse, medium, hackmd, blogger, then everything else (newest first within each). Candidate pool is now max(limit*20, 500) so recently-checked posts no longer eat the limit.
+- npm flag swallowing: `npm run intel index-check --limit 50` (no `--`) made npm swallow --limit, so the default 25 ran silently. parseArgs now recovers a lone `--limit N`/`--days N`; any other swallowed option makes the CLI refuse with the correct `npm run intel -- ...` form. Runbook updated.
+- Tests: 783 pass (was 769 at merge).
+
+## 2026-11-18 (later 2) - SerpAPI-only is now intelligence-only; nightly indexation bug fixed
+- CORRECTION to the entry above: `SERP_PROVIDERS=serpapi` restricted the live SEO agent too, so it is REMOVED from .env. Replaced by `INTEL_SERP_PROVIDERS=serpapi`, applied per call (callSerpApi(params, { providers })) only by the intelligence indexation check. A per-call restriction never reads/writes .sessions/provider-rotation.json. The SEO agent still uses all three providers exactly as before. `SERP_PROVIDERS` still exists as a global switch; leave it unset.
+- Bug (original code): runCycle's `indexation` stage called checkIndexation({ db, limit }) with no `urls`, so it considered 0 posts - nightly indexation was a silent no-op. It now passes the priority-ordered pool. Nightly default limit is 10 (was 50, which never took effect), because SERP credits are shared with the SEO agent.
+- Manual cycle check with FEATURE_INTELLIGENCE+INDEXATION_CHECKS on, indexationLimit 0: ingest-sheet ok (~8.5 s), indexation ok, 8 stages skipped (flags off), 0 failed, shadow mode.
+- Verification: 783/783 unit tests pass; no tsc errors in touched files (remaining tsc errors are pre-existing: devto/poster, runGoogleSiteRows, browserTools, ...). INTEL_SERP_PROVIDERS path not exercised against live SerpAPI (all 12 keys were exhausted when tested).
+
+## 2026-11-18 (later 3) - First GA4 + GSC CSV import; importer fix for real GA4 exports
+- Bug: `import-performance` rejected every real GA4 export ("No recognisable URL/page column ... [\"# ---\"]") because GA4 CSVs open with a `# ...` comment preamble. manualImport.ts now strips leading comment/blank rows (stripPreamble). GSC files were unaffected. Tests added (783 -> 785).
+- Imported (source labels `ga4-manual` / `gsc-manual`, metric_date 2026-11-18): GA4 Exploration (Landing page x Sessions/Active users/Engaged sessions, filter Session campaign = automation, 13-18 Nov): 409 rows, 1 skipped (Grand total row). GSC Pages.csv (Oct 13 - Nov 18, top 1000 pages): 1000 rows.
+- Match against posted report URLs in the DB (591): GA4 184 pages / 447 of 1,030 sessions; GSC 7 pages / 167 of 19,336 clicks. GSC window starts before posting began (13 Nov), so its clicks on those pages are NOT attributable to our posts.
+- Not covered: platform-level traffic (utm_source). Importer only writes metric_scope='url'; platform stats need 'utm_source' rows (GA4 API path). A "Session source" export would need importer support.
+- Files: data/manual-imports/inbox/ga4-2026-11-18.csv, gsc-2026-11-18.csv (data/ is gitignored).
+
+## 2026-11-18 (later 4) - Scoring ignored CSV-imported GA4/GSC data; read-only intelligence flags enabled
+- Bug: scoring.ts, calibration.ts and sheetExport.ts filtered url_performance by `source = 'gsc'` / `'ga4'`, but `import-performance` stores `gsc-manual` / `ga4-manual`. Imported data was invisible: `intel score` showed 0% coverage ("no signals available") right after a successful import. Now `source IN ('gsc','gsc-manual')` / `('ga4','ga4-manual')`. Regression test added (786 tests). Real data now scores (e.g. bahrain-courier-express-parcel-market: coverage 15%, historicalTraffic).
+- .env: added FEATURE_OPPORTUNITY_SCORING=1, FEATURE_PLATFORM_INTELLIGENCE=1, FEATURE_CONTENT_INTELLIGENCE=1 (read-only analysis). NOT enabled: INTERLINKING_PROPOSALS / INTERLINKING_APPLY. SHADOW_MODE stays on (default).
+- `intel platforms` still shows "insufficient-data" for sessions/lead columns: the CSV path writes only metric_scope='url' rows; per-platform sessions need metric_scope='utm_source' (GA4 API path or a Session-source export the importer does not read yet).
+
+## 2026-11-19 - Replaced direct scheduler with one supervised instance
+
+- Cause: the only live scheduler was an unsupervised `npm run dev` process in a VS Code PowerShell terminal, so there was no `src/supervisor.ts` watchdog. Its first startup also logged a transient `EADDRINUSE` on RSS port 8090; the port was clear by the time it was rechecked.
+- Action: stopped only that verified terminal/process tree, then launched `npm run dev:supervised` as a persistent hidden Windows process. Output is redirected to `logs/console/supervised-20261119-102556.stdout.log` and `logs/console/supervised-20261119-102556.stderr.log`.
+- Verification: exactly one supervisor PID 7260 owns one scheduler PID 27672; `.sessions/heartbeat.json` advanced from `2026-11-19T04:56:22.516Z` to `2026-11-19T04:56:42.524Z` with PID 27672, the 68-slot scheduler startup banner was printed, RSS port 8090 is owned by PID 27672, and stderr is empty. No batch was started manually.
+
+## 2026-11-19 18:45 IST - Posting scheduler stopped by user request
+
+- Request: stop the X Posting Agent scheduler now, including any launcher from GPT/Codex or Windows Task Scheduler.
+- Action: paused Codex automation `start-ken-posting-scheduler`, then terminated the verified `npm run dev:supervised` root PID 33008 and its full child tree (supervisor PID 7260, scheduler PID 27672, keep-awake process, and scheduler-owned browser processes).
+- Windows Task Scheduler: no matching Ken/X posting scheduler task is registered, so there was nothing to disable there.
+- Verification: after 25 seconds there were no matching supervisor or scheduler processes, RSS port 8090 had no listener, and `.sessions/heartbeat.json` remained unchanged at `2026-11-19T13:14:53.849Z` (PID 27672). The Codex automation status is `PAUSED`.
+
+## 2026-11-19 — Nightly blog/image generation switched off
+- Change: src/coordinator/rssFeeder.ts runNightlyRssFeed() now skips runGenerationOnly() unless NIGHTLY_GENERATION_ENABLED=1. Sheet feeding (New Logic / Social Media) at 18:30 still runs.
+- Why: user asked to stop post-posting blog generation (long ChatGPT run, crashed 18:30 on 18 Nov).
+- Takes effect on next daemon restart (code is loaded at start). Manual generation still works via src/tools/runNightlyGeneration.ts.
+
+## 2026-11-25 — GA4 automation import + indexing sheet import
+- manualImport.ts: new source ga4-automation (kept apart from ga4-manual so all-traffic data is never overwritten and scoring never double counts); Key events -> url_performance.conversions; skips "(not set)"; repairs landing paths whose "?" was missing ("/page&utm_medium=..."). Tests added (manualImport.test.ts).
+- NEW src/intelligence/collectors/indexingSheet.ts + CLI `import-indexing --sheet=<id>` (read-only sheet read; use --sheet=ID form). LinkedIn /posts/ results re-linked to the published feed URL by activity id. Tests: tests/unit/indexingSheet.test.ts.
+- Imported: Oct 1-31 (download 5) 1,092 rows / 5,197 sessions; Nov 1-24 (download 6) 1,155 rows / 2,916 sessions; indexing sheet 5,768 verdicts. DB backups: data/intelligence.db.bak-before-*-2026-11-25.
+
+## 2026-11-25 — traffic-source import
+- NEW src/intelligence/collectors/trafficSources.ts + CLI `import-traffic --file <csv> --date=YYYY-MM-DD`: GA4 Traffic acquisition (Session campaign x Session source/medium) -> url_performance scope utm_source, dimension_value "<source>|<campaign>" (lower-cased, case variants summed). Tests: tests/unit/trafficSources.test.ts. stripPreamble now exported from manualImport.ts.
+- Imported Oct (2026-10-31) and Nov 1-24 (2026-11-24). Backup: data/intelligence.db.bak-before-traffic-import-2026-11-25.
+- CAVEAT: SESS/POST in the platform table divides these sessions by posts in the DB (only Nov 13-18 ingested), so it is inflated until the full ingest is done.
+- GA4 Explore note: dimension "Source / medium" (event scope) + session-level campaign filter drops almost all sessions; use Reports > Traffic acquisition instead.
+
+## 2026-11-25 — full sheet ingest
+- Ran `ingest --live` for Social Media (2,309 posts), New Logic (1,926), and `--tab "Previous Socila media"` (8,416). DB now 10,614 posts. "Previous blog post" skipped: no report-URL column (April posts, no mapping possible).
+- Data-quality: 971 LinkedIn posts in "Previous Socila media" parse to year 2000/2001 (date format), so they fall outside every window.
+- OPEN: nightly runCycle still ingests with limit 500 rows per tab; consider raising ingestLimit so new rows below row 500 are not missed.
+- Backups: data/intelligence.db.bak-before-full-ingest-2026-11-25, bak-before-previous-tabs-2026-11-25.
+
+## 2026-11-25 — HackMD noindex root cause
+- Tested with throwaway notes (all deleted): every API-created note has publishedAt=null and is served with <meta robots noindex,nofollow>. YAML `robots:` (any form) only ADDS duplicate index tags; it never removes noindex. Notes with publishedAt set (UI-published, 10 of 1,174 checked across 6 accounts) carry ONLY "index, follow".
+- The API cannot publish: PATCH /notes/{id} rejects publishType (422); swagger has no publish/robots field; POST/PATCH/permalink/permissions variants tested, none change it.
+- apiPoster.ts: removed the PATCH publishType call that failed on every post; corrected comments. No behaviour change otherwise (takes effect on daemon restart).
+- UI publish test: saved HackMD browser session is NOT logged in (page shows "Sign in"; isAlreadyLoggedIn gives a false positive) and the Share button selector changed (button.ui-sharing no longer exists). A UI publish step needs re-login + new selectors.
+
+## 2026-11-25 — Previous blog post ingested by row scan
+- NEW src/intelligence/collectors/scanTab.ts + `ingest --live --scan --tab "Previous blog post"`: that tab has an old header and no report-URL column, so each row is read on its own (col A report URL; date|platform|url triples; platform from the URL host; undated URLs skipped). 7,442 posts added. DB 17,085 posts (Apr-Nov 2026). Tests: tests/unit/scanTab.test.ts. Backup: data/intelligence.db.bak-before-scan-ingest-2026-11-25.
+- NEW src/tools/distributionReport.ts (HTML report generator, kept in repo): node --import=tsx src/tools/distributionReport.ts [YYYY-MM-DD].
+- Indexing sheet checks now match 2,153 posts (was 4).
+
+## 2026-11-26 — HackMD posting moved from API to browser (Playwright)
+- WHY: API-created notes are never published (publishedAt=null, served noindex) — the cause of HackMD's 0% indexation (0 of 433 checked). The browser Share > Publish flow really publishes.
+- NEW src/browser/hackmd/posterV2.ts (recorded 2026-11-25 against the live UI; throws unless "Your note has been published" appears and a public permalink is read back; failures save a screenshot to logs/hackmd-failures/). Accepts HTML (Turndown) or Markdown (as is).
+- masterCoordinator.postToHackmdAccount now: loginToHackMD (saved per-account session) -> postToHackMDV2, one retry for editor steps (never after publishing started). HACKMD_POST_MODE=api in .env restores the REST API. runHackmdBatch deadline 5 -> 30 min in browser mode.
+- scheduler-new.ts: HackMD slots no longer parallelOk (they use a browser, so SLOT_CONCURRENCY applies). browserTools post_hackmd -> V2. hackmdBatchAgentNew skips the API unless HACKMD_POST_MODE=api.
+- Sessions: scripts/hackmd-login-all.ts logs every account in (verifies with GET /me, falls back to the /login redirect); 15/15 logged in on 2026-11-26.
+- Platform Content tab: HackMD block rows are posted from here (Posted URL + Post Status written back).
+- First live run: row 17 failed once on "note settings" (modal-close timeout, cause not captured: no screenshot existed yet), then posted fine when re-run by hand with the same content. The in-code retry was added afterwards and has not been exercised live. Row 17 posted: https://hackmd.io/@MarketResearcherKennies/By3MFuHyXe . A test note "Debug note title" was also published by mistake on the same account (https://hackmd.io/@MarketResearcherKennies/H1shOdB1Xx) — to be deleted.
+- Takes effect on daemon restart (the running daemon still has the old code and posts via the API until then).
+
+## 2026-11-26 - Strategy report (content correlation, platform-wise content, interlinking)
+- New `src/tools/strategyReport.ts` -> `dashboard/strategy-report-<date>.html`. Read-only: interlink suggestions are computed in memory, nothing written to interlink_proposals, nothing applied.
+- Finding: only ~2,229 of 18,122 posts have an indexing result (sheet covers some platforms only); outside posts are ~1% indexed, kenresearch report pages ~92%. Reports with 11+ posts get median 9 Oct sessions vs 0 for 1-2 posts.
+- Cause of an early wrong read: indexation_checks URLs can lack the scheme, so URL matching needs `https://` prepended before normalising (fixed in norm()).
+- HackMD login: added `--headed` / HACKMD_HEADED=1 (visible browser, waits up to 5 min for manual login) in `src/browser/hackmd/login.ts`.
+
+## 2026-11-26 - Kaggle dataset export
+- New `src/tools/exportKaggleDataset.ts` (reads "New Logic" read-only, column "Blog Content") -> `exports/kaggle-blogs/` (CSV, KAGGLE_DESCRIPTION.md, dataset-metadata.json). 654 blogs, nothing uploaded.
+- Slug topic/region classifier moved to `src/tools/reportTopics.ts` (shared with strategyReport.ts).
+- Bug caught: first phone-number scrub regex deleted tables of figures (286 false removals); replaced with phone-shaped patterns only.
+
+## 2026-12-02 - Reddit generator moved to the disclosed-post prompt
+- `src/agents/redditPostAgent.ts` rewritten: loads `docs/REDDIT-POST-GENERATOR-PROMPT.md` (single source of truth), fills {{REPORT_TITLE}}/{{REPORT_URL}}, parses Post Title / Post Body / Subreddit Fit Notes / First Comment. Old "not as a brand" prompt, POV image generation and TITLE/BODY/IMAGE_PROMPT format removed.
+- `validateRedditContent` now enforces the rulebook: disclosure first (<=35 words), title 60-120 chars with no brand, body 450-650 words, 3-4 bullets, <=2 official links (none to kenresearch.com, no report URL), no em dash/emoji/hashtag/heading/HTML/table, single closing question without "or", first comment <=300 chars with the URL once, no duplicate of earlier drafts.
+- Old validator rejected every link, so it would have rejected valid posts under the new prompt.
+- `reddit-generate` CLI mode now takes `"<report title>" "<report url>"`. Nothing posts from this path.
+- Follow-up same day: the 450-650 word / bullets / 2-official-links format contradicted docs/REDDIT-RULEBOOK.md (no link in the post, draft B is the default, one limitation + one question). Prompt moved to v2 (short B-style, 150-300 words, no links or bullets in body, source URL only in First Comment). Validator updated to match; draft B passes. The Reddit UTM is now injected into the First Comment by code (injectUTM), not by the model.
+
+## 2026-12-04 - Individual platform tabs on the Hermes sheet
+- Cause: posting code still mixed three legacy shared sheets and several fixed column layouts, while the replacement workbook stores each platform in its own tab with different headers.
+- Fix: made `17a89KV5Ae0elEk9MQ2kVBsL4taIC-zs-Z6wsF3rI6d4` the default production sheet and added a header-driven adapter for 21 active platform tabs. Reads, generated content, status, batch, errors, timestamps, and posted URLs now stay in the platform's own tab.
+- Schedule: replaced shared/group jobs with 48 own-tab slots. Saturated-blue tabs and legacy jobs that require removed shared tabs are intentionally excluded.
+- Validation: the read-only schema validator matched all 21 active tabs against the live workbook. Task-specific TypeScript checks are clean; unrelated pre-existing project errors remain in the full typecheck.
+- Startup issue cause: another daemon already owned RSS port 8090, so the scheduler crashed with `EADDRINUSE` after registering its jobs.
+- Startup fix: RSS port collisions are now non-fatal; the new daemon leaves the existing feed server running and continues the scheduler.
+- Test fix cause: the production-ID safety test still hardcoded the retired main sheet ID. Updated the fixture to the Hermes sheet ID so development interlocks continue protecting both current production workbooks.
+- Google Sites compatibility: its manual runner passes a legacy `slug` and may omit generated `post`; the result type now accepts that existing call shape while only writing fields that exist in the Google Sites tab.
+
+## 2026-12-04 - Medium editor and account-session hardening
+- Cause: Medium login treated any `medium.com` page as authenticated unless its URL contained `signin`, so logged-out visitor sessions could be accepted. An unknown nickname also silently fell back to the first active account, risking a post from the wrong profile.
+- Login fix: require the authenticated Write control, reject unknown nicknames instead of falling back, and report logged-out versus editor-blocked sessions clearly.
+- Editor cause: title and body share one contenteditable root. `Control+A` in the title could select the entire story, while the old paste loop could continue to Publish even when content was never inserted.
+- Editor fix: target the live title/body test IDs, select only an existing title node, verify the typed title, write HTML + plain text clipboard formats directly, paste into the body, and verify a real article sample before Publish. All browser actions now have human delays.
+- Session audit: the read-only checker now verifies `/new-story` title and body access. All 25 active Medium profiles passed `EDITOR READY`; Shivani had one transient navigation timeout and passed on focused retry. No story was typed or published during the audit.
+- Follow-up title failure cause: clicking Medium's title H3 did not reliably move the selection out of the shared contenteditable body. The title could be typed at the wrong cursor location, then the exact read-back wait timed out. The poster now focuses the shared editor, selects only the title node with a DOM Range, clears and types it, reads the normalized title back immediately, retries once, and saves a debug snapshot on failure.
+- Correction after observing the live run: Ctrl+A and title typing were already succeeding; only the strict `waitForFunction` equality check was wrong. Restored the working click → Ctrl+A → Backspace → type → Enter sequence and removed post-title DOM equality blocking so the run proceeds directly to content.
+
+## 2026-12-04 - Cover image first in every individual Article HTML column
+- Cause: the individual platform tabs stored a generated Cover Image URL separately, but their Article (HTML) cells still began with `<h1>`, so rich-text blog posters never received the cover image as part of the article.
+- Fix: added one canonical HTML normalizer that prepends `<img src='COVER_IMAGE_URL'>` before the existing H1, moves an existing copy to the top instead of duplicating it, and preserves other mid-article images. It applies only to HTML blog tabs; HackMD Markdown and document tabs are unchanged.
+- Live repair: updated 187 cells — Medium 30, LinkedIn Pulse 30, Blogger 10, Linkmate 30, Google Sites 30, Notion 30, and Coda 27. A second dry-run reported 0 remaining repairs.
+- Future rows: scheduled and manual individual-tab reads now persist the same image-first shape back into the Article HTML cell before posting.
+
+## 2026-12-04 - Manual Medium session creation without stored email
+- Added separate active account `krishi` using `.sessions/medium/krishi`; no email or password is stored in the account file.
+- Cause: `save-medium-session` only checked an existing session and immediately closed on logged-out profiles, so it could not actually create a new session.
+- Fix: session-save mode now opens a visible dedicated Chrome profile and waits up to five minutes for manual Medium login, detects the authenticated Write control, then closes cleanly so the persistent session is flushed to disk. Normal posting mode still fails fast on expired sessions.
+- Added the same separate no-email session profiles for `meenakshi`, `avdhesh`, and `abhinav`. Existing `vansh` and `piyush` account records were retained rather than duplicated.
+
+## 2026-12-04 - Medium row paste verification repaired
+- Reproduction: `npm run dev -- row 5 medium` entered the title, pasted the article, then closed with `Medium content paste could not be verified`. The same verifier had produced this error six times.
+- Cause: verification required the first 40 rendered characters to survive as one exact substring after Medium rewrote rich HTML. Image-first articles, smart punctuation, heading conversion, whitespace changes, and delayed remote-image processing could therefore reject a valid paste after only 2-3 seconds.
+- Fix: capture the editor text before paste, wait up to 18 seconds for Medium to finish importing the rich HTML, and validate substantial character growth plus broad article-word coverage. A truly blank paste is retried once; a partial paste is never duplicated and still refuses to publish. Failures now include measured character and word coverage for diagnosis.
+- Tests: added focused coverage for complete normalized content, title-only/blank content, and partial content.
+
+## 2026-12-04 - Tumblr photo posts and permalink verification
+- Cause: the old Tumblr poster used the Link post composer and accepted the dashboard URL (`https://www.tumblr.com/`) as success when no toast or post permalink appeared.
+- Fix: added `photoPoster.ts` and wired the Tumblr batch/tool to use the Tumblr tab's Social Post Image Path or Images URL. It uploads the image, adds the text and report link to the caption, then searches the publish response and new UI links for an actual Tumblr post permalink. The dashboard URL can no longer be written as a successful post URL. Remote image URLs are downloaded to a temporary file for upload and cleaned up afterward.
+- Verification: TypeScript reports no new errors in the changed Tumblr files; permalink tests cover post URLs and reject dashboard/external URLs. Live publishing is still to be verified with a real Tumblr row.
+- Added manual CLI `npm run dev -- tumblr-photo <nickname> <imagePathOrUrl> "caption" [reportUrl]` to upload an image and text with one saved Tumblr session; the scheduled and row batch use the same new poster.
+- Follow-up row 5 failure: after `Post now`, Tumblr opened a modal. The global `button[aria-label="Post"]` selector resolved to a background composer button, and the modal glass overlay intercepted the click for 30 seconds. The script now selects the active modal's exact `Post` button and dispatches its click after checking it is visible and enabled. Row 5 was marked Failed; its new photo post has not been verified live.
+
+## 2026-12-04 - Tumblr rich caption and missing-image text fallback
+- Cause: photo captions were typed as plain text, so the report URL appeared as unclickable text, `Ken Research` was not bold, and an available CAGR was buried inside the paragraph. A missing image stopped the row before posting.
+- Fix: build rich HTML with one report anchor, bold Ken Research, and a leading Key stat extracted from the existing caption. Remove duplicate raw report URLs before pasting. Verify the rendered link, bold attribution, caption, and stat before publishing. When the Tumblr tab has no image path or URL, open the Text composer and post the same formatted content.
+- No statistic is fabricated when the sheet caption lacks one. Tests cover duplicate URL removal, real-stat extraction, attribution formatting, and permalink validation. Full TypeScript check still reports only previously known unrelated errors; no Tumblr errors.
+
+## 2026-12-04 - Tumblr photo composer link-card order
+- Cause: the requested green icon is actually `button[aria-label="Add link"]`, and after Insert Tumblr initially stores the URL as text in a `tumblr/link` block. The preview asynchronously converts it to `tumblr/link-card`; checking only for an `<a>` or only for the original block falsely failed. Pasting the caption into the last editor paragraph correctly places it below the link card.
+- Fix: upload image, focus “Go ahead, put anything”, click Add link, fill the report URL, click Insert, then paste the formatted caption below the link card. Verify the original URL immediately after Insert, accept the rendered link-card transformation, confirm the caption block follows it, and verify bold Ken Research and the real stat before publishing.
+- Live result: headed run on previously unposted Tumblr row 4 (Sameeksha) published `https://www.tumblr.com/sameekshsami/835058419694174208`. Public post check confirmed image, clickable Ken Research report URL with Tumblr UTM, `Key stat: 12.0%`, and `<strong>Ken Research</strong>`. Row 4 was saved as Posted with the real permalink.
+
+## 2026-12-04 - Tumblr link-only and bold figures across social posts
+- User changed Tumblr requirement to a link post only. The active Tumblr poster now opens the Link composer, inserts the report URL card, pastes the formatted caption beneath it, and captures a real permalink. No image is generated, downloaded, or uploaded by the Tumblr path. Removed the prior photo CLI in favor of `tumblr-link`.
+- Removed the synthetic `Key stat:` line. Tumblr rich caption wraps every numeric figure and Ken Research in `<strong>`; the report URL stays in the link card only. X, Facebook, and LinkedIn plain-text post boundaries now render ASCII digits and Ken Research with Unicode Mathematical Bold, while preserving URLs, hashtags, and account handles. Existing already-bold characters remain unchanged.
+- Live headed test: unposted Tumblr row 6 published as a Link post at `https://www.tumblr.com/meenablogsssss/835058873276727296`; public page confirmed clickable report card, bold Ken Research, bold 1,130 million / 2025 / 1,864 million / 2031 / 8.70%, and no `Key stat:` line. Row 6 saved as Posted. Focused formatter/permalink tests: 7 passed.
+
+## 2026-12-04 - Tumblr caption hashtags
+- Cause: the Link poster did not add any discovery terms to its published caption. Its Link composer also did not expose the `#add tags` control shown in the Photo composer, so the first attempt to use that control failed before publishing row 7.
+- User directed the simpler caption approach. The poster now appends five report-related hashtags after the text, derived from the report title or URL. The Link card and bold numeric/brand formatting remain intact. No separate Tumblr tag-field action is attempted.
+- Verification: eight focused Tumblr tests passed. Headed row 7 run published `https://www.tumblr.com/vishuvishalll/835059428254482432`; the public page returned HTTP 200 and contains the report-subject, MarketResearch, MarketForecast, and IndustryAnalysis hashtags. Row 7 saved as Posted.
+
+## 2026-12-04 - Approved infographic prompts for social image posts
+- Cause: individual social tabs posted whatever was already in `Images URL`, while the separate social-card generator used a different prompt and wrote `Social Post Image Path`, which the posters did not read. The legacy one-image script selected either infographic template but supplied only the report title, not its URL. Facebook posted text without attaching its image.
+- Fix: the two approved infographic templates now supply every newly generated single social image, with report title and reference URL. X, Facebook and Instagram batches generate or reuse a verified local image, upload it to Drive, save its URL and local path in their own tab, then attach it before publishing. The non-PDF LinkedIn branch uses the same pipeline. A prompt hash and sidecar record prevent reuse of old unverified images. Image generation is serialized for the shared ChatGPT session. Tumblr remains Link-only; blog images and LinkedIn PDF carousel generation are untouched.
+- Facebook poster now attaches the generated image and X refuses to publish text-only when an expected image upload fails. Manual row runners use the same image path. Existing LinkedIn PDF media is detected by MIME type and remains on the document-post path.
+- Verification: focused prompt and local-PDF tests passed; `npm run dev` started the 48-slot scheduler. Live Facebook row 4 generated `template_infographic.txt`, saved the asset, posted `https://www.facebook.com/share/p/1CibckPvSL/`, and a saved-session screenshot of the published post confirmed the image appears below the caption. A live LinkedIn Drive PDF returned `isPdfMedia(...) === true`. Full TypeScript still reports only pre-existing unrelated errors.
+
+## 2026-12-04 - X existing-data posting and session checks
+- Cause: X batch could invoke text and image generation despite populated sheet fields. A saved Chrome folder could be logged out, a slightly over-limit post would fail, and feed-based permalink lookup could capture a different account's post.
+- Fix: X batch and manual row paths now use the sheet's existing X Post and image path/URL only. Logged-out profiles are skipped without signing in or claiming their rows. The poster trims existing text only when X reports a small over-limit count, then verifies the post URL against the active account's profile and matching text. Manual batch closes its browser after completion.
+- Live verification: before row 25, rows 8, 9, 15, and 21 posted; rows 7, 17, and 22 skipped because their saved X profiles were logged out. The 15-row batch for rows 26-40 posted 10 and skipped 5 logged-out profiles. All 10 posted rows have profile-matched X permalinks in the sheet. No X scheduler/Node process remains running. TypeScript reports 16 repository errors; none are in the changed X files (one pre-existing `browserTools.ts` call-signature error remains).
+- User stopped further generation after the initial image attempts. X posting now uses existing data only; the temporary image-generator changes were reverted, and no further image generation was run.
+
+## 2026-12-04 - Stop image generation from npm run dev
+- Cause: the live scheduler was still running under `node --import=tsx src/index.ts` and FB/Instagram/non-PDF LinkedIn used `ensureApprovedSocialImage`, which generated a new image when a cached approved image was missing. This remained active despite X being switched to existing data only.
+- Immediate action: stopped scheduler PID 35156 and its `social-image` Chrome profile. A follow-up process check found no project `src/index.ts` or `social-image` Chrome process.
+- Fix: `ensureApprovedSocialImage` now returns only the sheet's existing Social Post Image Path or Images URL. If neither exists, it fails before opening a browser. Direct social, blog cover, snapshot, and landscape image-generator entry points also fail before launching their generation flows.
+- Verification: `npx tsc --noEmit` still reports 16 repository errors, none in these changed image files; `git diff --check` passed. Did not restart `npm run dev`, because the user asked to keep generation stopped immediately.
+
+## 2026-12-04 - Stop catch-up content generation; use existing Instagram and Facebook data
+- Cause: each `npm run dev` restart ran missed posting slots through the catch-up sweeper. The Instagram batch treated captions containing URLs as unusable and called Groq; the Facebook media tool passed a Google Drive URL to a poster that accepts only a local file path. Processes started before code edits kept their earlier module versions until stopped.
+- Fix: stopped the active `src/index.ts` process while editing. The shared content LLM call now fails before any API request, and the Instagram, Facebook, and LinkedIn batch paths skip missing/invalid sheet text instead of generating it. Instagram accepts an existing caption even when it contains a URL, and skips rows with no existing image. Facebook resolves the existing Drive image to a temporary local file before posting and cleans it up afterward.
+- Sheet check: Instagram row 3 has a caption but no image in either image column; row 19 has both caption and image URL. No new image or text was generated as part of this fix.
+
+## 2026-12-04 - X direct posting and login-screen skip
+- Cause: `loginToX` opened `/home` and waited for authenticated UI before the poster ran, delaying and skipping accounts during a separate pre-login check. The requested signal for a logged-out account is the visible X `Email or username` input after opening the browser.
+- Fix: batch posting now opens the saved profile without checking authentication or attempting credential login. The poster navigates directly to X home, waits for the composer or login input, and returns `X_SESSION_NOT_AUTHENTICATED` when the login field appears. The coordinator leaves that row unclaimed. Explicit `save-x-session` retains manual-login behavior.
+- Existing-data rule: Instagram uses its sheet caption even if it contains a URL, while rows lacking a caption or image are skipped. Facebook and LinkedIn skip missing/invalid sheet text or missing media; their scheduled and manual retry paths no longer generate replacement text. The LinkedIn existing PDF carousel path remains in place.
+- Verification: headed `npm run dev -- run-x-batch --row=7` opened Vansh's saved profile, went straight to the poster, detected the login field, skipped without credentials or posting, and closed X. TypeScript still reports 16 existing repository errors; none in the changed X files.
+
+## 2026-12-04 - X new textarea composer
+- Cause: X changed its logged-in composer UI. Aniket and Shrey were visibly logged in, but the home page no longer exposed `[data-testid="tweetTextarea_0"]`; `/compose/post` now renders a dialog with `textarea[aria-label="What's happening?"]`, a hidden file input, and its own Post button. The old poster misclassified those accounts as composer failures.
+- Fix: keep the legacy composer path, then open `/compose/post` directly when the old editor is absent. Use the dialog textarea for typing/verification, its file input for the existing sheet image, and its scoped Post button. Profile permalink verification now also recognizes the new `a[aria-label="Profile"]` navigation link and matches text within profile articles.
+- Live verification: headed `npm run dev -- run-x-batch --row=17` attached Aniket's existing Drive image, posted the existing X Post, verified `https://x.com/aniket090obt3/status/2128817576855908628`, saved row 17 as Posted, and closed the X browser. TypeScript still reports 16 existing repository errors, none in the changed X poster.
+## 2026-12-04 - Remove Linkmate, Calisthenics, and Note from posting cron
+- Cause: the daily scheduler still contained three Linkmate slots and two Note slots. Calisthenics had no slot in the active scheduler.
+- Fix: removed the five Linkmate/Note slots and their unused scheduler imports. Manual CLI posting commands remain available for all three platforms.
+- Verification: scheduler import reports 43 slots and zero Linkmate, Note, or Calisthenics labels. The previous daemon had already exited; started one new daemon (PID 32496), whose startup banner shows 43 slots/day and no excluded platform. Today's ledger had 48 completed and zero running slots, so startup catch-up had no work. `npm run dev -- status` reached Google Sheets but failed because the legacy `Social Media!1:1` range is absent; this status-mode failure is unrelated to the cron change.
+
+## 2026-12-07 - HackMD: guest notes and flattened/escaped markdown
+- Cause 1 (not logged in): `isAlreadyLoggedIn` in `src/browser/hackmd/login.ts` returned true whenever the URL was not `/login`. HackMD does not redirect logged-out visitors, it shows the landing page with a "Sign in" button, so an expired session (Aniket, `.sessions/hackmd/Nylave_fxzig_com`) was reported "Session active" and the post went out as a guest "Untitled" note. Fix: a visible "Sign in" link/button now means logged out, so the credential login (or the manual-login wait in headed mode) runs.
+- Cause 2 (formatting): sheet content is proper Markdown, but `ensureTargetUrl` (`src/utils/utm.ts`) appends `<p><a ...>Read the full report</a></p>` when the target URL is missing. In `posterV2.ts`, the `</p>` made `looksLikeHtml` true, so the whole article went through Turndown: newlines collapsed into one line and every `**` and `[` was escaped (`\*\*`, `\[TOC\]`). Fix: new `markdownizeFooter()` turns that footer into a Markdown link when the article does not start with an HTML tag. Real HTML articles still go through Turndown.
+- Verification: on live sheet rows 32-34 `looksLikeHtml` was true before and is false after; a pure HTML article still returns true. No type errors in the HackMD files (existing `Letsdiskuss` errors are unrelated). No post made. The running daemon (PID 32496, started 2026-12-04) holds the old code in memory, so both fixes take effect only after a daemon restart.
+- Follow-up 2026-12-07: the login check still passed guest sessions (Aniket, Sameeksha: "Session active - not on login page", then a guest "Untitled" note), so the "Sign in" selector is not reliable; the user is fixing HackMD login themselves. Removed both HackMD slots (11:15 and 15:00) from `DAILY_SLOTS` in `src/scheduler-new.ts` and the unused `runHackmdBatch` import. HackMD remains available through manual commands. Takes effect when the daemon is restarted. Also found two daemons running at once (PID 32496 from 2026-12-04 and PID 29368 from `npm run dev` at 11:32 today); not stopped.
+- Sequence mode 2026-12-07 (user request: no backlog, start posting when `npm run dev` runs): `startCoordinatorDaemon` in `src/scheduler-new.ts` no longer registers a cron per slot and no longer starts the catch-up sweeper or the old-daemon seeding. It runs `DAILY_SLOTS` once, top to bottom, one batch at a time, in the background (`runSlotNow(slot, { force: true, tag: 'SEQUENCE' })`, exported from `src/batchLedger.ts`; `force` ignores "already done today"; the watchdog and ledger marking still apply). The `time` field is now only a label. Midnight counter reset, the 19:30 Intelligence Cycle and the heartbeat are unchanged. Nothing runs in parallel yet (user will say which batches may). `CATCHUP_ENABLED=1` in `.env` is now ignored by the daemon. Not run live; type check shows no errors in the two files.
+
+## 2026-12-07 - Google Sites: page title was the 30-char slug
+- Cause: `postToGoogleSite` (`src/browser/googlesite/poster.ts`) filled the editor's "Site name" box with the web-address slug (max 30 chars, cut mid-word, often ending in "-"). Google Sites uses Site name as `<title>` and `og:title`, so every published page was titled e.g. `saudi-arabia-fetal-monitoring-` (confirmed on an old live post and on a test page). No meta description or canonical is available from the editor.
+- Fix: Site name is now the article title (first 100 chars). The slug is cleaned: hyphens collapsed, cut at a word boundary (at least 15 chars kept), never ends in "-". The web address is still set in the Publish dialog.
+- Test (live, 2 test pages on the unused `nandika` account, no sheet writes): https://sites.google.com/view/market-sizing-primer-poc (old behaviour: title = slug) and https://sites.google.com/view/why-market-size-estimates (new behaviour). New page: 11/11 checks pass logged-out as a browser and as Googlebot (public page, no noindex in header or meta, `<title>` and `og:title` equal the article title, H1 and body text in the served HTML, clean slug). Right after publishing, Google answered with a "Google Drive: Sign-in" page for a few seconds; it was public on the next fetch.
+- Robustness run, 4 more live test pages (accounts `nandika` and `saksham`, no sheet writes): a 111-char title with `&` and a colon, a title with an apostrophe, double quotes and `&`, a short title with a custom slug seed, and a title with an em dash. 4 of 4 passed (public, `<title>` equal to the title cut at 100 chars, body text present, clean slug of 21 to 29 chars, no noindex). URLs are in `data/poc-googlesite-index.json`.
+- Not known yet: whether either page gets indexed (baseline at publish time: not indexed). URLs are in `data/poc-googlesite-index.json` for a re-check after 3, 7 and 14 days. The running daemon holds the old poster in memory until restarted.
+
+## 2026-12-07 - PdfHost batch skipped every row ("no blog content")
+- Cause: `INDIVIDUAL_PLATFORM_TABS.pdfhost.content` in `src/sheets/individualPlatformSheets.ts` named the column `Blog Content (HTML)`, but the PdfHost tab's column is `Blog HTML` (col T; it holds the article for all 100 rows). The lookup returned empty, so `runPdfhostBatch` skipped all 15 rows. The PDF Path column had held paths on another laptop (`C:\Users\N8N\...`, files not present here); it is now empty, so the batch builds each PDF locally from the HTML (`htmlToPdf`) and saves the path back to the PdfHost tab.
+- Fix: PdfHost `content` now `Blog HTML`. Verified read-only: 15 of 15 rows load with content (11.9k to 15.3k chars), PDF path empty. No post made.
+- Same fix applied the same day to 4shared and MediaFire (`content: 'Blog HTML'`) and Archive.org (it had no `content` key at all, so it skipped too; added `content: 'Blog HTML'`). Their PDF Path cells (100 each) still hold `C:\Users\N8N\...` paths from the other laptop. Instead of clearing the sheet, `mapPlatformRow` now treats a PDF Path whose file does not exist on this machine as empty, for `document` tabs only (LinkedIn's carousel PDF path is untouched). The batch then builds the PDF from Blog HTML with `htmlToPdf` and overwrites the cell via `savePdfPath`.
+- Verified read-only (15 rows each): pdfhost, 4shared, mediaFire, archiveOrg load 15/15 with content and no stale path; LinkedIn rows unchanged. Mataroa Blogs: `Mataroa Article (HTML)` is empty for all 60 rows in the sheet, so nothing to post until it is generated. No post made.
+

@@ -15,7 +15,7 @@ if (!rowIndex) {
 
 (async () => {
   console.log(`\nFetching blog sheet row ${rowIndex}...`);
-  const row = await getSheetRowByIndex(rowIndex, 'blog');
+  const row = await getSheetRowByIndex(rowIndex, 'notion');
   if (!row) {
     console.error(`❌ Row ${rowIndex} not found in Blogs sheet`);
     process.exit(1);

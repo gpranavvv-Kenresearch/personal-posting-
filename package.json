@@ -5,6 +5,8 @@
   "scripts": {
     "test": "node --import=tsx --test tests/unit/*.test.ts",
     "test:watch": "node --import=tsx --test --watch tests/unit/*.test.ts",
+    "validate:platform-tabs": "node --import=tsx src/tools/validateIndividualPlatformTabs.ts",
+    "repair:platform-blog-images": "node --import=tsx src/tools/repairPlatformBlogImages.ts",
     "intel": "node --import=tsx src/intelligence/cli.ts",
     "dev:sandbox": "node src/tools/devRun.mjs",
     "state:backup": "node --import=tsx src/tools/backupState.ts",

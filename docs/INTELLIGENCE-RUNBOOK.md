@@ -139,6 +139,11 @@ automatic refresh on this path since it depends on you running the export.
 
 ## Commands
 
+> **Always put `--` after the script name when a command has options:** 
+> `npm run intel -- index-check --limit 50`, `npm run intel -- import-performance --file x.csv --source ga4 --date 2026-11-18`.
+> Without it npm swallows the options as its own and the CLI only sees stray values. 
+> `--limit 50` / `--days 7` on their own are recovered; any other swallowed option makes the CLI refuse and tell you to add `--`.
+
 | Command | What it does |
 |---|---|
 | `npm run intel status` | What is on, what data exists, what is missing |

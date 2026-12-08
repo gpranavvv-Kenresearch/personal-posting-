@@ -48,13 +48,19 @@ import {
 import { editablePlatforms } from './platforms.js';
 import { scoreReports, type ScoreResult } from './scoring.js';
 import { analysePlatforms, formatPlatformReport, computePlatformStats, matchPlatformsForReport, formatPlatformMatchReport } from './platformIntelligence.js';
-import { analyseContent, formatContentReport } from './contentIntelligence.js';
-import { checkIndexation } from './indexation.js';
+import {
+  analyseContent, formatContentReport,
+  collectPlatformContentStats, correlateByPlatform, formatPlatformContentReport,
+} from './contentIntelligence.js';
+import { checkIndexation, INDEXATION_PRIORITY_PLATFORMS } from './indexation.js';
 import { ingestFromSheet, mappingCoverage } from './urlMapping.js';
 import { collectGsc } from './collectors/gsc.js';
 import { collectGa4 } from './collectors/ga4.js';
 import { collectPipedrive } from './collectors/pipedrive.js';
 import { importManualExportFile, type ManualImportSource } from './collectors/manualImport.js';
+import { importTrafficFile } from './collectors/trafficSources.js';
+import { ingestScanRows } from './collectors/scanTab.js';
+import { parseIndexingTab, importIndexingWithRun, type SheetIndexRow } from './collectors/indexingSheet.js';
 import { buildDashboardData, writeDashboard } from './dashboard.js';
 import { describeSheetConfig, KEN_ENV } from '../config/sheetIds.js';
 
@@ -89,6 +95,8 @@ export interface ParsedArgs {
   command: string;
   positionals: string[];
   flags: Record<string, string | boolean>;
+  /** Value flags npm swallowed (no `--` separator) whose values could not be recovered unambiguously. */
+  npmSwallowed?: string[];
 }
 
 /** Flags that consume the following token when not written as --name=value. */
@@ -104,7 +112,7 @@ export const VALUE_FLAGS = new Set([
  *   intel approve 17 --by alice
  *   intel apply --apply
  */
-export function parseArgs(argv: string[]): ParsedArgs {
+export function parseArgs(argv: string[], env: NodeJS.ProcessEnv = process.env): ParsedArgs {
   const positionals: string[] = [];
   const flags: Record<string, string | boolean> = {};
 
@@ -131,8 +139,44 @@ export function parseArgs(argv: string[]): ParsedArgs {
     positionals.push(tok);
   }
 
+  // `npm run intel index-check --limit 50` (no `--` separator): npm swallows
+  // --limit as one of ITS OWN options, so the script never sees it - only a
+  // stray "50" positional - and the default limit silently applied. npm does
+  // however export the swallowed option as npm_config_limit, so recover it.
+  // Value flags only: boolean flags such as --apply are deliberately NOT
+  // recovered this way, so a real change can never be switched on by accident.
+  //
+  // Two shapes reach us:
+  //   --limit=50  -> npm_config_limit="50"            (value recovered below)
+  //   --limit 50  -> npm_config_limit="true" and "50" arrives as a stray
+  //                  positional. Which positional belongs to which flag is only
+  //                  knowable when exactly one numeric flag was swallowed and
+  //                  exactly one positional follows the command; anything else
+  //                  would be a guess, so it is reported via `npmSwallowed` and
+  //                  runCli refuses to run rather than silently use defaults.
+  const swallowed: string[] = [];
+  if (env.npm_lifecycle_event) {
+    for (const f of VALUE_FLAGS) {
+      if (flags[f] !== undefined) continue;
+      const v = env[`npm_config_${f}`];
+      if (v === 'true') swallowed.push(f);
+      else if (typeof v === 'string' && v !== '' && v !== 'false') flags[f] = v;
+    }
+    if (
+      swallowed.length === 1 && (swallowed[0] === 'limit' || swallowed[0] === 'days') &&
+      positionals.length === 2 && /^\d+$/.test(positionals[1])
+    ) {
+      flags[swallowed[0]] = positionals[1];
+      positionals.splice(1, 1);
+      swallowed.length = 0;
+    }
+  }
+
   const command = positionals.length ? positionals[0] : (flags.help ? 'help' : 'status');
-  return { command, positionals: positionals.slice(1), flags };
+  return {
+    command, positionals: positionals.slice(1), flags,
+    ...(swallowed.length ? { npmSwallowed: swallowed } : {}),
+  };
 }
 
 export function flagStr(a: ParsedArgs, name: string): string | undefined {
@@ -438,7 +482,7 @@ async function cmdImportPerformance(args: ParsedArgs, out: Out): Promise<number>
     const date = flagStr(args, 'date');
 
     if (!file || !sourceFlag || !date) {
-      out.log('Usage: intel import-performance --file <path.csv> --source ga4|gsc --date YYYY-MM-DD [--domain https://www.kenresearch.com]');
+      out.log('Usage: intel import-performance --file <path.csv> --source ga4|gsc|ga4-automation --date YYYY-MM-DD [--domain https://www.kenresearch.com]');
       out.log('');
       out.log('  --file    Path to the CSV you exported from the GA4 or Search Console UI.');
       out.log('  --source  "ga4" or "gsc" — which report this export came from.');
@@ -449,8 +493,8 @@ async function cmdImportPerformance(args: ParsedArgs, out: Out): Promise<number>
       out.log('            updates that row instead of duplicating it.');
       return 1;
     }
-    if (sourceFlag !== 'ga4' && sourceFlag !== 'gsc') {
-      out.log(`--source must be "ga4" or "gsc", got ${JSON.stringify(sourceFlag)}.`);
+    if (sourceFlag !== 'ga4' && sourceFlag !== 'gsc' && sourceFlag !== 'ga4-automation') {
+      out.log(`--source must be "ga4", "gsc" or "ga4-automation", got ${JSON.stringify(sourceFlag)}.`);
       return 1;
     }
     if (!fs.existsSync(file)) {
@@ -458,7 +502,7 @@ async function cmdImportPerformance(args: ParsedArgs, out: Out): Promise<number>
       return 1;
     }
 
-    const source: ManualImportSource = sourceFlag === 'ga4' ? 'ga4-manual' : 'gsc-manual';
+    const source: ManualImportSource = sourceFlag === 'ga4' ? 'ga4-manual' : sourceFlag === 'ga4-automation' ? 'ga4-automation' : 'gsc-manual';
     const domain = flagStr(args, 'domain');
     const result = importManualExportFile(h.db, file, { source, metricDate: date, ...(domain ? { domain } : {}) });
 
@@ -471,6 +515,79 @@ async function cmdImportPerformance(args: ParsedArgs, out: Out): Promise<number>
       if (result.skippedReasons.length > 20) out.log(`  ... and ${result.skippedReasons.length - 20} more`);
     }
     return result.rowsWritten > 0 || result.rowsParsed === 0 ? 0 : 1;
+  } finally {
+    release(h);
+  }
+}
+
+async function cmdImportIndexing(args: ParsedArgs, out: Out): Promise<number> {
+  const h = openHandle(args);
+  try {
+    out.log(banner('IMPORT INDEXING SHEET', [
+      'Reads indexation results from a Google Sheet (read-only) into the local database.',
+      'The sheet is never written to.',
+      '',
+    ]));
+    const sheetId = flagStr(args, 'sheet');
+    if (!sheetId) {
+      out.log('Usage: intel import-indexing --sheet <spreadsheetId> [--tabs "Previous checked,Indexing_1,Indexing_2"]');
+      return 1;
+    }
+    const tabs = (flagStr(args, 'tabs') ?? 'Previous checked,Indexing_1,Indexing_2,Indexing_3,Indexing_10')
+      .split(',').map(t => t.trim()).filter(Boolean);
+
+    const fsm = (await import('node:fs')).default;
+    const { google } = await import('googleapis');
+    const raw = process.env.GOOGLE_SERVICE_ACCOUNT_JSON
+      ?? fsm.readFileSync('.accounts/google-service-account.json', 'utf8');
+    const auth = new google.auth.GoogleAuth({
+      credentials: JSON.parse(raw),
+      scopes: ['https://www.googleapis.com/auth/spreadsheets.readonly'],
+    });
+    const sheets = google.sheets({ version: 'v4', auth });
+
+    const rows: SheetIndexRow[] = [];
+    for (const tab of tabs) {
+      const r = await sheets.spreadsheets.values.get({ spreadsheetId: sheetId, range: `'${tab}'!A1:N` });
+      const parsed = parseIndexingTab(tab, (r.data.values ?? []) as string[][]);
+      out.log(`  ${tab}: ${parsed.length} row(s)`);
+      rows.push(...parsed);
+    }
+
+    const res = importIndexingWithRun(h.db, rows);
+    out.log(`Considered ${res.considered}, wrote ${res.written} (indexed ${res.indexed}, not indexed ${res.notIndexed}), skipped ${res.skipped}.`);
+    if (res.relinkedLinkedIn) out.log(`LinkedIn /posts/ results re-linked to the published feed URL: ${res.relinkedLinkedIn}.`);
+    for (const [why, n] of Object.entries(res.byReason)) out.log(`  skipped: ${why} x${n}`);
+    return 0;
+  } finally {
+    release(h);
+  }
+}
+
+async function cmdImportTraffic(args: ParsedArgs, out: Out): Promise<number> {
+  const h = openHandle(args);
+  try {
+    out.log(banner('IMPORT TRAFFIC SOURCES', [
+      'Loads a GA4 "Traffic acquisition" CSV (Session campaign x Session source / medium).',
+      'Platform-level sessions for the platform table. Local database only.',
+      '',
+    ]));
+    const file = flagStr(args, 'file');
+    const date = flagStr(args, 'date');
+    if (!file || !date) {
+      out.log('Usage: intel import-traffic --file <path.csv> --date YYYY-MM-DD');
+      return 1;
+    }
+    if (!fs.existsSync(file)) { out.log(`File not found: ${file}`); return 1; }
+    const r = importTrafficFile(h.db, file, date);
+    out.log(`Matched columns: ${JSON.stringify(r.matchedColumns)}`);
+    out.log(`Parsed ${r.rowsParsed} row(s) into ${r.rows.length} source|campaign group(s), wrote ${r.written}.`);
+    for (const p of r.problems) out.log(`  ! ${p}`);
+    const bySource = new Map<string, number>();
+    for (const x of r.rows) bySource.set(x.source, (bySource.get(x.source) ?? 0) + x.sessions);
+    out.log('Sessions by source:');
+    for (const [k, v] of [...bySource.entries()].sort((a, b) => b[1] - a[1]).slice(0, 25)) out.log(`  ${k.padEnd(28)} ${v}`);
+    return r.written > 0 ? 0 : 1;
   } finally {
     release(h);
   }
@@ -508,7 +625,19 @@ async function cmdIngest(args: ParsedArgs, out: Out): Promise<number> {
       readOnly = await createReadOnlySheets({ log: () => {} });
     }
 
+    const scan = flagBool(args, 'scan');
+    if (scan && !readOnly) {
+      out.error('  --scan needs --live (it reads the real tab, read-only).');
+      return 1;
+    }
     for (const tab of tabs) {
+      if (scan) {
+        const rows = await readOnly.getValues(MAIN_SHEET_ID, `'${tab.replace(/'/g, "''")}'!A:BZ`);
+        const r = ingestScanRows(h.db, rows as string[][], tab);
+        out.log(`  OK    ${tab} (scan) — ${r.rowsRead} rows read, ${r.postsUpserted} posts, ${r.skippedRows} rows skipped, ${r.undatedPosts} urls without a date`);
+        out.log(`         by platform: ${Object.entries(r.byPlatform).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${k}=${v}`).join(', ')}`);
+        continue;
+      }
       const readRows = readOnly
         ? async () => await readOnly.getValues(MAIN_SHEET_ID, `'${tab.replace(/'/g, "''")}'!A:BZ`)
         : undefined;
@@ -551,7 +680,11 @@ async function cmdIndexCheck(args: ParsedArgs, out: Out): Promise<number> {
     }
 
     const limit = flagLimit(args, 25);
-    const posts = recentPublishedPosts(h.db, limit);
+    // Priority platforms are checked first, then everything else. The candidate
+    // pool is much larger than `limit` because posts checked within the last 7
+    // days are skipped without costing a SERP call; `limit` caps real checks.
+    const pool = Math.min(Math.max(limit * 20, 500), 5000);
+    const posts = recentPublishedPosts(h.db, pool, INDEXATION_PRIORITY_PLATFORMS);
     if (!posts.length) {
       out.log('No published posts in the database yet — run "ingest" first.');
       return 0;
@@ -668,6 +801,21 @@ async function cmdContent(args: ParsedArgs, out: Out): Promise<number> {
     out.log('');
     if (!enabled('CONTENT_INTELLIGENCE')) {
       out.log('FEATURE_CONTENT_INTELLIGENCE (or FEATURE_INTELLIGENCE) is off — nothing computed.');
+      return 0;
+    }
+    if (flagBool(args, 'collect')) {
+      // Fetches live posted pages (read-only GET) and stores their features.
+      const perPlatform = flagLimit(args, 20);
+      out.log(`Fetching up to ${perPlatform} posted page(s) per platform...`);
+      const r = await collectPlatformContentStats(h.db, { perPlatform });
+      for (const [p, v] of Object.entries(r.perPlatform)) {
+        out.log(`  ${p.padEnd(15)} ${v.saved} saved, ${v.failed} failed (of ${v.attempted})`);
+      }
+      out.log(`Total: ${r.saved} saved, ${r.failed} failed (of ${r.attempted}).`);
+      out.log('');
+    }
+    if (flagBool(args, 'by-platform') || flagBool(args, 'collect')) {
+      out.log(formatPlatformContentReport(correlateByPlatform(h.db, 30)));
       return 0;
     }
     out.log(formatContentReport(analyseContent(h.db, flagLimit(args, 10))));
@@ -999,6 +1147,8 @@ export const COMMANDS = [
   ['migrate', 'Apply pending database migrations'],
   ['collect', 'Run the collectors that have credentials; say why the others were skipped'],
   ['import-performance', 'Load a GA4/GSC CSV export you downloaded yourself — no credentials needed'],
+  ['import-traffic', 'Load a GA4 Traffic-acquisition CSV: sessions per platform (utm_source)'],
+  ['import-indexing', 'Load indexation results from the "Indexing checking" Google Sheet (read-only)'],
   ['ingest', 'Read the distribution sheet (--live reads the REAL tabs read-only)'],
   ['export', 'Append a dated snapshot into the Test_ tracking tabs in the sheet'],
   ['index-check', 'Check whether recent published posts are visible in search'],
@@ -1054,8 +1204,19 @@ export interface RunOptions {
 export async function runCli(argv: string[], options: RunOptions = {}): Promise<number> {
   const out = options.out ?? consoleOut;
   const env = options.env ?? process.env;
-  const args = parseArgs(argv);
+  const args = parseArgs(argv, env);
   if (options.dbFile) args.flags.db = options.dbFile;
+
+  if (args.npmSwallowed?.length) {
+    out.log([
+      `npm swallowed ${args.npmSwallowed.map(f => `--${f}`).join(', ')} before this command saw ${args.npmSwallowed.length > 1 ? 'them' : 'it'},`,
+      'so nothing was run (the defaults would have been used silently).',
+      'npm keeps options after "npm run <script>" for itself unless you add "--". Re-run with a',
+      '"--" right after the script name, then the command and its options exactly as before:',
+      `  npm run intel -- ${args.command} ${args.npmSwallowed.map(f => `--${f} <value>`).join(' ')}`,
+    ].join('\n'));
+    return 2;
+  }
 
   if (args.flags.help && args.command !== 'help') {
     out.log(formatHelp());
@@ -1068,6 +1229,8 @@ export async function runCli(argv: string[], options: RunOptions = {}): Promise<
       case 'migrate': return await cmdMigrate(args, out);
       case 'collect': return await cmdCollect(args, out, env);
       case 'import-performance': return await cmdImportPerformance(args, out);
+      case 'import-traffic': return await cmdImportTraffic(args, out);
+      case 'import-indexing': return await cmdImportIndexing(args, out);
       case 'ingest': return await cmdIngest(args, out);
       case 'index-check':
       case 'index': return await cmdIndexCheck(args, out);

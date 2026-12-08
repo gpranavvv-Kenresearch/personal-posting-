@@ -126,18 +126,35 @@ async function main() {
   // below that accepts it.
   const rowFlagIdx = process.argv.findIndex(a => a.startsWith('--row='));
   const rowOverrideArg = rowFlagIdx !== -1 ? parseInt(process.argv[rowFlagIdx].split('=')[1], 10) : undefined;
-  async function getRowOverride(): Promise<any[] | undefined> {
-    if (rowOverrideArg === undefined) return undefined;
+  const xRowsFlag = process.argv.find(a => a.startsWith('--rows='));
+  const xRowsOverride = xRowsFlag?.slice('--rows='.length).split(',').map(Number);
+  async function getRowOverride(sheet: any = 'social'): Promise<any[] | undefined> {
+    const indexes = sheet === 'x' && xRowsOverride
+      ? [...new Set(xRowsOverride)]
+      : rowOverrideArg === undefined ? undefined : [rowOverrideArg];
+    if (!indexes) return undefined;
+    if (indexes.length === 0 || indexes.some(index => !Number.isSafeInteger(index) || index < 2)) {
+      throw new Error('Invalid --row or --rows value');
+    }
     const { getSheetRowByIndex } = await import('./sheets/sheets.js');
-    const row = await getSheetRowByIndex(rowOverrideArg, 'social');
-    if (!row) { console.error(`Row ${rowOverrideArg} not found.`); process.exit(1); }
-    return [row];
+    const rows = [];
+    for (const index of indexes) {
+      const row = await getSheetRowByIndex(index, sheet);
+      if (!row) throw new Error(`Row ${index} not found.`);
+      rows.push(row);
+    }
+    return rows;
   }
 
   if (mode === 'run-x-batch') {
-    console.log(`▶ Running X batch now${rowOverrideArg ? ` (row ${rowOverrideArg})` : ''}...\n`);
+    console.log(`▶ Running X batch now${xRowsOverride ? ` (rows ${xRowsOverride.join(', ')})` : rowOverrideArg ? ` (row ${rowOverrideArg})` : ''}...\n`);
     const { runXBatch } = await import('./coordinator/masterCoordinator.js');
-    await runXBatch(1, await getRowOverride());
+    try {
+      await runXBatch(1, await getRowOverride('x'));
+    } finally {
+      const { closeBrowser } = await import('./browser/twitter/login.js');
+      await closeBrowser();
+    }
     console.log('\n✅ X batch complete');
     return;
   }
@@ -145,7 +162,7 @@ async function main() {
   if (mode === 'run-fb-batch') {
     console.log(`▶ Running FB batch now${rowOverrideArg ? ` (row ${rowOverrideArg})` : ''}...\n`);
     const { runFbBatch } = await import('./coordinator/masterCoordinator.js');
-    await runFbBatch(1, await getRowOverride());
+    await runFbBatch(1, await getRowOverride('facebook'));
     console.log('\n✅ FB batch complete');
     return;
   }
@@ -153,15 +170,39 @@ async function main() {
   if (mode === 'run-tumblr-batch') {
     console.log(`▶ Running Tumblr batch now${rowOverrideArg ? ` (row ${rowOverrideArg})` : ''}...\n`);
     const { runTumblrBatch } = await import('./coordinator/masterCoordinator.js');
-    await runTumblrBatch(1, await getRowOverride());
+    await runTumblrBatch(1, await getRowOverride('tumblr'));
     console.log('\n✅ Tumblr batch complete');
+    return;
+  }
+
+  // Manual Tumblr link + caption post using a saved account session.
+  // npm run dev -- tumblr-link <nickname> "caption" <reportUrl> [title]
+  if (mode === 'tumblr-link') {
+    const [nickname, caption, reportUrl, title = ''] = process.argv.slice(3);
+    if (!nickname || !caption || !reportUrl) {
+      console.error('Usage: npm run dev -- tumblr-link <nickname> "caption" <reportUrl>');
+      process.exitCode = 1;
+      return;
+    }
+    const { getTumblrAccountByNickname, loginToTumblr, closeTumblrBrowser } = await import('./browser/tumblr/login.js');
+    const { postTumblrLink } = await import('./browser/tumblr/linkPoster.js');
+    if (!getTumblrAccountByNickname(nickname)?.active) {
+      throw new Error(`Tumblr account "${nickname}" is not configured as active`);
+    }
+    try {
+      const page = await loginToTumblr({ nickname });
+      const result = await postTumblrLink(page, caption, reportUrl, title);
+      console.log(`✅ Tumblr post: ${result.postUrl}`);
+    } finally {
+      await closeTumblrBrowser();
+    }
     return;
   }
 
   if (mode === 'run-li-batch') {
     console.log(`▶ Running LI batch now${rowOverrideArg ? ` (row ${rowOverrideArg})` : ''}...\n`);
     const { runLiBatch } = await import('./coordinator/masterCoordinator.js');
-    await runLiBatch({ manual: true }, 1, await getRowOverride());
+    await runLiBatch({ manual: true }, 1, await getRowOverride('linkedin'));
     console.log('\n✅ LI batch complete');
     return;
   }
@@ -169,7 +210,7 @@ async function main() {
   if (mode === 'run-instagram-batch') {
     console.log(`▶ Running Instagram batch now${rowOverrideArg ? ` (row ${rowOverrideArg})` : ''}...\n`);
     const { runInstagramBatch } = await import('./coordinator/masterCoordinator.js');
-    await runInstagramBatch(1, await getRowOverride());
+    await runInstagramBatch(1, await getRowOverride('instagram'));
     console.log('\n✅ Instagram batch complete');
     return;
   }
@@ -193,7 +234,7 @@ async function main() {
   if (mode === 'run-pearltrees-batch') {
     console.log(`▶ Running Pearltrees batch now${rowOverrideArg ? ` (row ${rowOverrideArg})` : ''}...\n`);
     const { runPearltreesBatch } = await import('./coordinator/masterCoordinator.js');
-    await runPearltreesBatch(1, await getRowOverride());
+    await runPearltreesBatch(1, await getRowOverride('pearltrees'));
     console.log('\n✅ Pearltrees batch complete');
     return;
   }
@@ -204,7 +245,7 @@ async function main() {
     let fourSharedRowOverride: any[] | undefined;
     if (rowOverrideArg !== undefined) {
       const { getSheetRowByIndex } = await import('./sheets/sheets.js');
-      const row = await getSheetRowByIndex(rowOverrideArg, 'newLogic');
+      const row = await getSheetRowByIndex(rowOverrideArg, 'fourShared');
       if (!row) { console.error(`Row ${rowOverrideArg} not found.`); process.exit(1); }
       fourSharedRowOverride = [row];
     }
@@ -220,7 +261,7 @@ async function main() {
     let mediaFireRowOverride: any[] | undefined;
     if (rowOverrideArg !== undefined) {
       const { getSheetRowByIndex } = await import('./sheets/sheets.js');
-      const row = await getSheetRowByIndex(rowOverrideArg, 'newLogic');
+      const row = await getSheetRowByIndex(rowOverrideArg, 'mediaFire');
       if (!row) { console.error(`Row ${rowOverrideArg} not found.`); process.exit(1); }
       mediaFireRowOverride = [row];
     }
@@ -236,7 +277,7 @@ async function main() {
     let figshareRowOverride: any[] | undefined;
     if (rowOverrideArg !== undefined) {
       const { getSheetRowByIndex } = await import('./sheets/sheets.js');
-      const row = await getSheetRowByIndex(rowOverrideArg, 'newLogic');
+      const row = await getSheetRowByIndex(rowOverrideArg, 'archiveOrg');
       if (!row) { console.error(`Row ${rowOverrideArg} not found.`); process.exit(1); }
       figshareRowOverride = [row];
     }
@@ -252,7 +293,7 @@ async function main() {
     let archiveOrgRowOverride: any[] | undefined;
     if (rowOverrideArg !== undefined) {
       const { getSheetRowByIndex } = await import('./sheets/sheets.js');
-      const row = await getSheetRowByIndex(rowOverrideArg, 'newLogic');
+      const row = await getSheetRowByIndex(rowOverrideArg, 'linkedinPulse');
       if (!row) { console.error(`Row ${rowOverrideArg} not found.`); process.exit(1); }
       archiveOrgRowOverride = [row];
     }
@@ -442,7 +483,7 @@ async function main() {
     let notionRowOverride: any[] | undefined;
     if (rowArgNotion !== undefined) {
       const { getSheetRowByIndex } = await import('./sheets/sheets.js');
-      const row = await getSheetRowByIndex(rowArgNotion, 'newLogic');
+      const row = await getSheetRowByIndex(rowArgNotion, 'notion');
       if (!row) { console.error(`Row ${rowArgNotion} not found.`); process.exit(1); }
       notionRowOverride = [row];
     }
@@ -512,7 +553,7 @@ async function main() {
     const account = getAccountByHandle(nickname);
     if (!account) { console.error(`❌ No X account found for: ${nickname}`); process.exit(1); }
     console.log(`\n🌐 Opening browser for X login — @${nickname}`);
-    await loginToX(account);
+    await loginToX(account, true);
     console.log('\n✅ X session saved. Press Ctrl+C to exit.');
     await new Promise(() => {});
     return;
@@ -826,17 +867,18 @@ async function main() {
     process.exit(0);
   }
 
-  // Generate (no posting) a Reddit post via ChatGPT: title + body + POV image
-  // Usage: npm run dev -- reddit-generate "<topic>"
+  // Generate (no posting) a disclosed Reddit text-post DRAFT via ChatGPT (docs/REDDIT-POST-GENERATOR-PROMPT.md)
+  // Usage: npm run dev -- reddit-generate "<report title>" "<report url>"
   if (mode === 'reddit-generate') {
-    const topic = process.argv[3];
-    if (!topic) {
-      console.error('❌ Usage: npm run dev -- reddit-generate "<topic>"');
+    const reportTitle = process.argv[3];
+    const reportUrl = process.argv[4];
+    if (!reportTitle || !reportUrl) {
+      console.error('❌ Usage: npm run dev -- reddit-generate "<report title>" "<report url>"');
       process.exit(1);
     }
     const { generateRedditPost } = await import('./agents/redditPostAgent.js');
-    const post = await generateRedditPost({ topic });
-    console.log(`\nTITLE: ${post.title}\n\n${post.body}\n\nIMAGE: ${post.imagePath}`);
+    const post = await generateRedditPost({ reportTitle, reportUrl });
+    console.log(`\nTITLE: ${post.title}\n\n${post.body}\n\nFIT NOTES:\n${post.fitNotes}\n\nFIRST COMMENT: ${post.firstComment}`);
     process.exit(0);
   }
 

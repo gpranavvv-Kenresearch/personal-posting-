@@ -37,6 +37,9 @@ function sessionDirFor(username: string): string {
 
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
 
+// HACKMD_HEADED=1 (or `save-hackmd-session <nick> --headed`) opens a visible browser for manual login.
+const HEADED = process.env.HACKMD_HEADED === '1' || process.argv.includes('--headed');
+
 let browserContext: BrowserContext | null = null;
 let currentSessionDir: string | null = null;
 
@@ -49,6 +52,16 @@ async function isAlreadyLoggedIn(page: Page): Promise<boolean> {
   try {
     await page.goto('https://hackmd.io/?nav=overview', { waitUntil: 'domcontentloaded', timeout: 30000 });
     await sleep(2000);
+
+    // A logged-out visitor is NOT redirected to /login: hackmd.io/?nav=overview just
+    // shows the landing page with a "Sign in" button. The URL check further down then
+    // wrongly passed, and posts went out as guest notes (2026-12-07). A visible
+    // "Sign in" means we are logged out.
+    const signIn = page.locator('a:has-text("Sign in"), button:has-text("Sign in")').first();
+    if (await signIn.isVisible().catch(() => false)) {
+      console.log('   [session] ❌ "Sign in" button visible — not logged in');
+      return false;
+    }
 
     const loggedInSelectors = [
       'a[href="/logout"]',
@@ -108,13 +121,13 @@ export async function loginToHackMD(options?: {
   console.log('   Launching HackMD browser...');
 
   browserContext = await chromium.launchPersistentContext(sessionDir, {
-    headless: true,
+    headless: !HEADED,
     executablePath: chromePath,
     viewport: { width: 1280, height: 800 },
     slowMo: 120,
     ignoreDefaultArgs: ['--enable-automation'],
     args: [
-      '--start-minimized',
+      ...(HEADED ? [] : ['--start-minimized']),
       '--window-size=1366,768',
       '--disable-blink-features=AutomationControlled',
       '--disable-renderer-backgrounding',
@@ -134,7 +147,7 @@ export async function loginToHackMD(options?: {
   });
 
   // Minimize window immediately so it doesn't disturb the screen
-  try {
+  if (!HEADED) try {
     const tmpPage = browserContext.pages()[0] || await browserContext.newPage();
     const cdp = await browserContext.newCDPSession(tmpPage);
     const { windowId } = await cdp.send('Browser.getWindowForTarget');
@@ -202,6 +215,18 @@ export async function loginToHackMD(options?: {
   if (loginSucceeded) {
     console.log('   ✅ Login successful — session saved');
     return page;
+  }
+
+  if (HEADED) {
+    console.log('   ⏳ Auto-login did not finish. Log in by hand in the open browser window (up to 5 min)...');
+    const deadline = Date.now() + 5 * 60_000;
+    while (Date.now() < deadline) {
+      await sleep(3000);
+      if (await isAlreadyLoggedIn(page).catch(() => false)) {
+        console.log('   ✅ Manual login detected — session saved');
+        return page;
+      }
+    }
   }
 
   await closeHackMDBrowser();

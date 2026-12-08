@@ -21,7 +21,7 @@ import type { Page } from 'playwright';
 import fs from 'fs';
 import path from 'path';
 
-export const NEWSLETTER_CHATGPT_ACCOUNT = 'newsletter';
+export const NEWSLETTER_CHATGPT_ACCOUNT = process.env.NEWSLETTER_CHATGPT_ACCOUNT || 'newsletter';
 export const NEWSLETTER_CHAT_URL = process.env.NEWSLETTER_CHAT_URL || 'https://chatgpt.com/?temporary-chat=true';
 
 // Same list and order as the blog flow (blogGenAgent.ts SEND_SELECTORS), which finds the button reliably.
@@ -172,7 +172,7 @@ async function sendAndConfirm(page: Page): Promise<void> {
 // Sent once if the reply is not the five-section deliverable (e.g. "I have reviewed the prompt...").
 const NUDGE_MESSAGE = 'That reply is not an accepted output. Explanations, acknowledgements and "unable to complete" messages are failed responses. Now output only the deliverable the prompt defines: first the line "TARGET INDUSTRIES:", then sections 1 to 5 including "4. Final Email" with a "Subject:" line and the full email starting "Hi {{First_Name}},". Nothing else.';
 
-const hasFinalEmail = (t: string) => /^\s*(?:#+\s*)?(?:\d+\.\s*|[-*•]\s+)?\**\s*Final Email\b/im.test(t);
+const hasFinalEmail = (t: string) => /^\s*(?:#+\s*)?(?:[-*•]\s+)?\**\s*(?:\d+\.\s*)?\**\s*Final Email\b/im.test(t);
 
 export interface ParsedNewsletter {
   subject: string;
@@ -198,15 +198,15 @@ export function collapseRepeats(s: string): string {
 
 /** Splits the five-section master-prompt reply. Throws if the "4. Final Email" section can't be found — never guess. */
 export function parseMasterResponse(text: string): ParsedNewsletter {
-  const targetMatch = text.match(/^\s*TARGET INDUSTRIES:\s*(.+)$/im);
+  const targetMatch = text.match(/^[\s*_#>-]*TARGET INDUSTRIES[*_]*\s*:[*_]*\s*(.+)$/im);
   const targetIndustries = targetMatch
     ? targetMatch[1].split('|').map(s => s.replace(/[*_`]/g, '').trim()).filter(Boolean)
     : [];
 
   // ChatGPT often renders "4. Final Email" as a markdown list, so the number can be missing
   // ("- Final Email") — match on the section title, with or without "N.", "-", "*" or "#".
-  const finalRe = /^\s*(?:#+\s*)?(?:\d+\.\s*|[-*•]\s+)?\**\s*Final Email\b.*$/im;
-  const ctaRe = /^\s*(?:#+\s*)?(?:\d+\.\s*|[-*•]\s+)?\**\s*CTA Mapping\b.*$/im;
+  const finalRe = /^\s*(?:#+\s*)?(?:[-*•]\s+)?\**\s*(?:\d+\.\s*)?\**\s*Final Email\b.*$/im;
+  const ctaRe = /^\s*(?:#+\s*)?(?:[-*•]\s+)?\**\s*(?:\d+\.\s*)?\**\s*CTA Mapping\b.*$/im;
   const finalMatch = finalRe.exec(text);
   if (!finalMatch) throw new Error('parseMasterResponse: section "4. Final Email" not found in the reply');
   const afterFinal = text.slice(finalMatch.index + finalMatch[0].length);
@@ -268,11 +268,11 @@ export function parseMasterResponse(text: string): ParsedNewsletter {
   const verifiedSampleLink = /^https?:\/\//i.test(sampleCandidate) && !sampleCandidate.includes('{{') ? sampleCandidate : '';
 
   // "REPORT USED: <url>" (industry mode). Accepts a bare URL or a markdown link; ChatGPT's utm tracking is dropped.
-  const usedMatch = text.slice(0, finalMatch.index).match(/^\s*REPORT USED:\s*(.+)$/im);
+  const usedMatch = text.slice(0, finalMatch.index).match(/^[\s*_#>-]*REPORT USED[*_]*\s*:[*_]*\s*(.+)$/im);
   const reportUsed = stripChatgptUtm((usedMatch?.[1].match(/https?:\/\/[^\s)\]>*]+/) ?? [''])[0]).replace(/[.,;]+$/, '');
 
   const analysis = [
-    text.slice(0, finalMatch.index).replace(/^\s*TARGET INDUSTRIES:.*$/im, '').replace(/^\s*REPORT USED:.*$/im, '').trim(),
+    text.slice(0, finalMatch.index).replace(/^[\s*_#>-]*TARGET INDUSTRIES[*_]*\s*:.*$/im, '').replace(/^[\s*_#>-]*REPORT USED[*_]*\s*:.*$/im, '').trim(),
     ctaSection.trim(),
   ].filter(Boolean).join('\n\n---\n\n');
 
@@ -299,7 +299,8 @@ async function typePromptIntoComposer(page: Page, prompt: string): Promise<void>
  * did not, stop instead of generating emails from a contaminated chat.
  */
 async function ensureUnpersonalized(page: Page): Promise<void> {
-  const stateEl = () => page.getByText(/^(Personalized|Unpersonalized)$/).first();
+  // "Personalization" is the trigger label in the newer UI (seen on account2, 2026-12-03).
+  const stateEl = () => page.getByText(/^(Personalization|Personalized|Unpersonalized)$/).first();
   // 2026-10-22: ChatGPT removed the Personalized/Unpersonalized selector from temporary chats (the start screen now only
   // says "Temporary chat - This chat won't appear in your conversation history", with a "Turn off temporary chat" icon),
   // so the loop below could never succeed and every generation died here. When the selector does not exist at all but the
@@ -316,7 +317,25 @@ async function ensureUnpersonalized(page: Page): Promise<void> {
     if (label === 'Unpersonalized') { console.log('   [newsletter:chatgpt] Chat is Unpersonalized (memory, plugins and custom instructions ignored).'); return; }
     await stateEl().click({ timeout: 8000 }).catch(() => {});
     await page.waitForTimeout(1000);
-    const item = page.getByRole('menuitem', { name: /Unpersonalized/ }).first();
+    // Newer UI: the trigger keeps reading "Personalization" whatever is picked, so the radio's checked state is the proof.
+    const radio = page.getByRole('menuitemradio', { name: /^Unpersonalized/ }).first();
+    if (await radio.isVisible({ timeout: 2000 }).catch(() => false)) {
+      if ((await radio.getAttribute('aria-checked')) === 'true') {
+        await page.keyboard.press('Escape');
+        console.log('   [newsletter:chatgpt] Chat is Unpersonalized (menu radio checked).');
+        return;
+      }
+      await radio.click({ timeout: 5000 }).catch(() => {});
+      await page.waitForTimeout(1500);
+      await stateEl().click({ timeout: 8000 }).catch(() => {});
+      await page.waitForTimeout(1000);
+      const on = (await radio.getAttribute('aria-checked', { timeout: 3000 }).catch(() => null)) === 'true';
+      await page.keyboard.press('Escape');
+      if (on) { console.log('   [newsletter:chatgpt] Chat is Unpersonalized (menu radio checked).'); return; }
+      await page.waitForTimeout(500);
+      continue;
+    }
+    const item = page.getByRole('menuitemradio', { name: /^Unpersonalized/ }).or(page.getByRole('menuitem', { name: /Unpersonalized/ })).first();
     if (await item.isVisible({ timeout: 2000 }).catch(() => false)) await item.click({ timeout: 5000 }).catch(() => {});
     else await page.getByText('Unpersonalized', { exact: true }).first().click({ timeout: 8000 }).catch(() => {});
     await page.waitForTimeout(1500);
@@ -367,6 +386,13 @@ export async function generateNewsletterViaChatGpt(opts: {
 
   // Not the deliverable (e.g. "I have reviewed the prompt...") — nudge once, as the blog flow does.
   if (!hasFinalEmail(raw)) {
+    // Keep the first reply (text + HTML) — the nudge's reply replaces it in the raw log.
+    try {
+      fs.mkdirSync('logs', { recursive: true });
+      fs.writeFileSync(path.join('logs', 'newsletter-prenudge.txt'), raw);
+      fs.writeFileSync(path.join('logs', 'newsletter-prenudge.html'), await page.locator(ASSISTANT_MESSAGE_SELECTOR).last().evaluate(el => el.outerHTML));
+      await page.screenshot({ path: path.join('logs', 'newsletter-prenudge.png'), fullPage: true });
+    } catch { /* diagnostic only */ }
     console.warn('   [newsletter:chatgpt] ⚠️ Reply has no "Final Email" section — sending a "produce the deliverable" nudge...');
     await dismissBlockingModals(page).catch(() => {});
     await pasteIntoChatGptComposer(page, NUDGE_MESSAGE);

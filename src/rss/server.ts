@@ -33,6 +33,15 @@ export function startRssServer(port: number = Number(process.env.RSS_PORT) || DE
     }
   });
 
+  server.on('error', (err: NodeJS.ErrnoException) => {
+    if (err.code === 'EADDRINUSE') {
+      console.warn(`[RSS] Port ${port} is already in use; leaving the existing feed server running.`);
+      return;
+    }
+
+    console.error(`[RSS] Feed server failed: ${err.message}`);
+  });
+
   server.listen(port, () => {
     console.log(`[RSS] Feed server listening on http://localhost:${port}/feed.xml`);
   });

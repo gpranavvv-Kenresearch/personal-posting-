@@ -165,12 +165,29 @@ export function knownReportUrls(db: DB, limit = 50): string[] {
   return rows.map(r => String(r.report_url));
 }
 
-export function recentPublishedPosts(db: DB, limit = 25): Array<{ url: string; platform: string | null }> {
+/**
+ * Most recent published posts, newest first. When `priorityPlatforms` is given,
+ * posts on those platforms come first (in the order listed), then everything
+ * else; recency still orders posts within each group. With no priority list the
+ * behaviour is exactly the old one.
+ */
+export function recentPublishedPosts(
+  db: DB,
+  limit = 25,
+  priorityPlatforms: string[] = [],
+): Array<{ url: string; platform: string | null }> {
+  const rank = priorityPlatforms.length
+    ? `CASE platform ${priorityPlatforms.map(() => 'WHEN ? THEN ?').join(' ')} ELSE ? END, `
+    : '';
+  const rankParams: Array<string | number> = [];
+  priorityPlatforms.forEach((p, i) => rankParams.push(p, i));
+  if (priorityPlatforms.length) rankParams.push(priorityPlatforms.length);
+
   const rows = db.prepare(
     `SELECT published_url, platform FROM published_posts
       WHERE published_url IS NOT NULL AND published_url <> ''
-      ORDER BY posted_at DESC LIMIT ?`,
-  ).all(limit) as any[];
+      ORDER BY ${rank}posted_at DESC LIMIT ?`,
+  ).all(...rankParams, limit) as any[];
   return rows.map(r => ({ url: String(r.published_url), platform: r.platform ?? null }));
 }
 

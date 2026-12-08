@@ -64,9 +64,18 @@ export async function postToGoogleSite(
     .trim()
     .toLowerCase()
     .replace(/\s+/g, '-')
-    .replace(/[^\w-]/g, '');
+    .replace(/[^\w-]/g, '')
+    .replace(/-+/g, '-')
+    .replace(/^-+|-+$/g, '');
   const MAX_SLUG_LEN = 30;
-  const baseSlug = rawSlug.slice(0, MAX_SLUG_LEN);
+  // Google Sites caps the web address at 30 chars. Cut at a word boundary and never
+  // end on a hyphen (old slugs looked like "saudi-arabia-fetal-monitoring-").
+  let baseSlug = rawSlug.slice(0, MAX_SLUG_LEN);
+  if (rawSlug.length > MAX_SLUG_LEN) {
+    const cut = baseSlug.lastIndexOf('-');
+    if (cut >= 15) baseSlug = baseSlug.slice(0, cut);
+  }
+  baseSlug = baseSlug.replace(/-+$/, '');
 
   // Numeric suffix variants only — avoids duplicates when base is already 30 chars
   function buildSlugVariants(base: string): string[] {
@@ -105,16 +114,19 @@ export async function postToGoogleSite(
     throw new Error('Title field not found or not writable');
   }
 
-  // Fill site slug via paste
-  console.log('   Filling site slug...');
+  // "Site name" becomes the page's <title> and og:title. It used to be filled with
+  // the 30-char slug, so every published page had a title like "saudi-arabia-fetal-
+  // monitoring-". Use the real article title. (The web address is set separately
+  // in the Publish dialog below.)
+  console.log('   Filling site name...');
   try {
-    const slugInput = page.locator('input[aria-label="Site name"]');
-    await slugInput.click();
+    const siteNameInput = page.locator('input[aria-label="Site name"]');
+    await siteNameInput.click();
     await page.keyboard.press('Control+A');
     await page.keyboard.press('Backspace');
-    await page.keyboard.insertText(baseSlug);
+    await page.keyboard.insertText(title.trim().slice(0, 100));
   } catch {
-    throw new Error('Slug field not found or not writable');
+    throw new Error('Site name field not found or not writable');
   }
 
   // Render HTML in temp page → copy to clipboard → paste into Sites editor

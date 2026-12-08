@@ -72,10 +72,14 @@ async function postToHackMDAccount(
   contentHtml: string,
 ): Promise<{ success: boolean; postUrl?: string; error?: string; method?: 'api' | 'browser' }> {
 
-  // ── 1. Try API first ────────────────────────────────────────────────────────
-  const apiKey = getApiKeyForAccount(accountName);
+  // ── 1. API only when explicitly requested ───────────────────────────────────
+  // HackMD posting is browser-only since 2026-11-26 (HACKMD_POST_MODE=api turns the API back on).
+  const apiMode = (process.env.HACKMD_POST_MODE ?? 'browser').trim().toLowerCase() === 'api';
+  const apiKey = apiMode ? getApiKeyForAccount(accountName) : null;
 
-  if (apiKey) {
+  if (!apiMode) {
+    // browser only — go straight to step 2
+  } else if (apiKey) {
     console.log(`   [${accountName}] Trying HackMD API...`);
     const apiResult = await postToHackMDApi(apiKey, title, contentHtml);
 

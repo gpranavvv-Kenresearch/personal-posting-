@@ -84,13 +84,11 @@ async function findPendingRows(sheets, startRow, count) {
   return picked;
 }
 
-// Picks one infographic prompt at random for each image. Candidates are the files in images/briefs/ named
-// template_infographic.txt, template_infographic_v2.txt, template_infographic_v3.txt ... (reference copies such as
-// *-ORIGINAL.txt or *.v1-backup.txt do not match and are never used). Every candidate must contain {{TITLE}}.
+// Only the two approved social infographic prompts may be selected.
 function pickTemplate() {
   const dir = path.join(ROOT, 'images', 'briefs');
-  const files = fs.readdirSync(dir).filter(f => /^template_infographic(_v\d+)?\.txt$/.test(f));
-  if (files.length === 0) throw new Error(`No template_infographic*.txt found in ${dir}`);
+  const files = ['template_infographic.txt', 'template_infographic_v2.txt'];
+  for (const file of files) if (!fs.existsSync(path.join(dir, file))) throw new Error(`Missing approved social image template: ${file}`);
   const file = files[Math.floor(Math.random() * files.length)];
   return { file, text: fs.readFileSync(path.join(dir, file), 'utf8') };
 }
@@ -116,7 +114,8 @@ async function processRow(sheets, rowNum) {
 
   const picked = pickTemplate();
   console.log(`Template: ${picked.file}`);
-  const filled = picked.text.replaceAll('{{TITLE}}', title);
+  const displayTitle = title.replace(/&amp;/gi, '&');
+  const filled = `${picked.text.replaceAll('{{TITLE}}', displayTitle)}\n\nReference Report URL: ${targetUrl}\nUse that URL as the source for market figures. If a figure cannot be verified, omit it rather than estimate it.`;
 
   const slug = slugify(title);
   const promptPath = path.join(ROOT, 'images', 'briefs', `prompt_${slug}.txt`);

@@ -1,111 +1,173 @@
 /**
- * redditPostAgent.ts — generate a Reddit image post (title + text body + POV image)
- * entirely through ChatGPT's browser session.
+ * redditPostAgent.ts — generate ONE disclosed Reddit text post through ChatGPT's browser session.
  *
- *  1. Text:  one ChatGPT prompt returns TITLE / BODY / IMAGE_PROMPT sections
- *            (runChatGptPrompt — same rotation path as the LinkedIn post writer).
- *  2. Image: IMAGE_PROMPT is wrapped in a POV style brief and rendered via the
- *            dedicated image account (generateSocialPostImageLocalOnly with a custom prompt).
+ * The instruction prompt lives in docs/REDDIT-POST-GENERATOR-PROMPT.md (single source of
+ * truth, edit it there). This file loads it, fills {{REPORT_TITLE}} / {{REPORT_URL}},
+ * parses the four labelled sections it returns, and enforces the rulebook in code
+ * (docs/REDDIT-RULEBOOK.md section 4): the prompt asks, validateRedditContent enforces.
  *
- * Rules baked into the prompt: no links of any kind, Ken Research mentioned only
- * as a plain-text data source, government/regulatory sources allowed, no
- * competitor research firms (see feedback_no_competitor_citations).
+ * Output is a DRAFT for human review. Nothing is posted from here.
  */
 
 import { runChatGptPrompt } from '../browser/chatgpt/promptRunner.js';
-import { generateSocialPostImageLocalOnly } from './socialPostImageAgent.js';
+import { injectUTM, UTM_PARAMS } from '../utils/utm.js';
 import fs from 'fs';
 import path from 'path';
 
-// Image account — canonical blog-cover image account. Change here if Reddit
-// should get its own login (npx tsx src/tools/loginChatGpt.ts <name>) so it
-// can't collide with blogImageAgent.ts holding the same Chrome profile.
-const REDDIT_IMAGE_ACCOUNT = 'account2';
+const PROMPT_FILE = path.resolve('docs/REDDIT-POST-GENERATOR-PROMPT.md');
 const OUTPUT_DIR = path.resolve('generated_images/reddit-posts');
+const PROMPT_START_MARKER = /Prompt starts below this line\.\s*\n+---\s*\n/i;
 
 export interface RedditPostContent {
   title: string;
   body: string;
-  imagePrompt: string;
-  imagePath?: string;
+  fitNotes: string;
+  firstComment: string;
+  reportTitle: string;
+  reportUrl: string;
 }
 
-export function buildRedditTextPrompt(params: { topic: string; reportContext?: string }): string {
-  return `You are writing a Reddit post for a B2B / business audience, as a knowledgeable industry practitioner sharing an observation — not as a brand or marketer.
-
-TOPIC: "${params.topic}"
-${params.reportContext ? `BACKGROUND DATA (from Ken Research's market data, use for facts only):\n${params.reportContext}\n` : ''}
-ANGLE:
-- Tie the topic to what is happening right now (current affairs, policy, supply chain, pricing, regulation, demand shifts) and what it means for businesses/B2B decision-makers.
-- Lead with a specific, concrete insight or number, then explain why it matters. Have a point of view; end with an open question that invites discussion.
-- Verify every figure. Never fabricate a statistic; if a number can't be verified, state the trend qualitatively.
-
-SOURCES:
-- You may reference official government or regulatory bodies by name (e.g. "according to the Ministry of ...", "RBI data shows ...").
-- You may mention Ken Research once, neutrally and in plain text, as where the data was picked up from (e.g. "market data from Ken Research suggests ..."). No pitch, no praise.
-- Never name or cite any other market-research or consulting firm.
-
-HARD RULES:
-- NO links, URLs, domain names, "link in comments", or "check our website" anywhere.
-- No hashtags, no emojis, no sales language, no "we offer / our report". Not promotional.
-- Reddit tone: plain, conversational, short paragraphs, no corporate buzzwords, no headings or bold markdown.
-- Title: max 250 characters, informative, not clickbait.
-- Body: 120-220 words.
-
-IMAGE:
-Also write one image-generation prompt for a first-person POV image (as seen through the eyes of a person in this industry — hands, desk, warehouse floor, dashboard, port, factory, etc.) that visually shows the situation described in the post. Realistic photographic style, natural lighting. No text, logos, watermarks or captions inside the image.
-
-OUTPUT FORMAT (exactly this, nothing before or after):
-TITLE: <title>
-BODY:
-<body text>
-IMAGE_PROMPT: <one paragraph image prompt>`;
+export function buildRedditTextPrompt(params: { reportTitle: string; reportUrl: string }): string {
+  const doc = fs.readFileSync(PROMPT_FILE, 'utf8');
+  const m = doc.match(PROMPT_START_MARKER);
+  if (!m || m.index === undefined) {
+    throw new Error(`Marker "Prompt starts below this line" not found in ${PROMPT_FILE}`);
+  }
+  return doc
+    .slice(m.index + m[0].length)
+    .replace(/\{\{REPORT_TITLE\}\}/g, params.reportTitle)
+    .replace(/\{\{REPORT_URL\}\}/g, params.reportUrl)
+    .trim();
 }
 
-export function buildRedditImagePrompt(imagePrompt: string): string {
-  return `Generate one photorealistic image, 1:1 square, 1080x1080.
+const SECTION_LABELS = ['Post Title', 'Post Body', 'Subreddit Fit Notes', 'First Comment'] as const;
 
-STYLE: first-person point-of-view (POV) photograph — the viewer sees the scene through the eyes of the person in it. Natural lighting, shallow depth of field, authentic documentary look, not stock-photo or glossy marketing.
-
-SCENE: ${imagePrompt}
-
-STRICT: absolutely no text, letters, numbers, logos, watermarks, captions or UI overlays anywhere in the image. No brand names. Return only the image — no explanation.`;
+/** Splits the response on the four labels, each of which sits alone on its own line. */
+export function parseRedditText(raw: string): { title: string; body: string; fitNotes: string; firstComment: string } {
+  const lines = raw.replace(/\r\n/g, '\n').split('\n');
+  const sections: Record<string, string[]> = {};
+  let current: string | null = null;
+  for (const line of lines) {
+    const label = SECTION_LABELS.find(l => line.trim().replace(/^[#*\s]+|[*:\s]+$/g, '').toLowerCase() === l.toLowerCase());
+    if (label) { current = label; sections[label] = []; continue; }
+    if (current) sections[current].push(line);
+  }
+  const get = (l: string) => (sections[l] ?? []).join('\n').trim();
+  const out = {
+    title: get('Post Title'),
+    body: get('Post Body'),
+    fitNotes: get('Subreddit Fit Notes'),
+    firstComment: get('First Comment'),
+  };
+  if (!out.title || !out.body || !out.firstComment) {
+    throw new Error('Could not parse Post Title / Post Body / First Comment from ChatGPT response');
+  }
+  return out;
 }
 
-function parseRedditText(raw: string): { title: string; body: string; imagePrompt: string } {
-  const m = raw.match(/TITLE:\s*([\s\S]*?)\s*BODY:\s*([\s\S]*?)\s*IMAGE_PROMPT:\s*([\s\S]*)$/i);
-  if (!m) throw new Error('Could not parse TITLE/BODY/IMAGE_PROMPT from ChatGPT response');
-  return { title: m[1].trim(), body: m[2].trim(), imagePrompt: m[3].trim() };
-}
+const PROMO_PHRASES = /\b(our report|we offer|contact us|buy now|download (the|our|a) |subscribe|sign up|click here|check out our|visit our)\b/i;
+const EMOJI = /\p{Extended_Pictographic}/u;
+const MD_LINK = /\[[^\]]+\]\((https?:\/\/[^)\s]+)\)/g;
 
-// Deterministic backstop for the hard rules — the prompt asks, this enforces.
-export function validateRedditContent(c: { title: string; body: string }): string[] {
+const wordCount = (s: string) => (s.match(/\S+/g) ?? []).length;
+const norm = (s: string) => s.toLowerCase().replace(/\s+/g, ' ').trim();
+
+// Deterministic backstop for docs/REDDIT-RULEBOOK.md section 4 and the generator prompt's hard limits.
+export function validateRedditContent(
+  c: { title: string; body: string; firstComment?: string },
+  ctx: { reportUrl?: string; previous?: Array<{ title: string; body: string }> } = {},
+): string[] {
   const problems: string[] = [];
-  const text = `${c.title}\n${c.body}`;
-  if (/https?:\/\/|www\.|\b[a-z0-9-]+\.(com|org|net|io|in|co)\b/i.test(text)) problems.push('contains a link/domain');
-  if (/#\w+/.test(text)) problems.push('contains hashtag');
-  if (c.title.length === 0 || c.title.length > 300) problems.push(`title length ${c.title.length}`);
-  if (c.body.length < 200) problems.push('body too short');
+  const { title, body } = c;
+
+  // Title
+  if (title.length < 60 || title.length > 120) problems.push(`title length ${title.length} (need 60-120)`);
+  if (/ken research/i.test(title)) problems.push('brand in title');
+
+  // Body length
+  const words = wordCount(body);
+  if (words < 150 || words > 300) problems.push(`body ${words} words (need 150-300)`);
+
+  // Disclosure first, plain
+  const firstPara = body.split(/\n\s*\n/)[0] ?? '';
+  if (!/disclos|i work at|i'm with|i am with/i.test(firstPara) || !/ken research/i.test(firstPara)) {
+    problems.push('first paragraph is not a Ken Research disclosure line');
+  }
+  if (wordCount(firstPara) > 35) problems.push('disclosure paragraph over 35 words');
+
+  // Format
+  if (/—/.test(title + body)) problems.push('contains em dash');
+  if (EMOJI.test(title + body)) problems.push('contains emoji');
+  if (/(^|\s)#\w+/.test(title + body.replace(/^#+\s/gm, ''))) problems.push('contains hashtag');
+  if (/^#{1,6}\s/m.test(body)) problems.push('contains heading');
+  if (/<\/?[a-z][^>]*>/i.test(body)) problems.push('contains HTML');
+  if (/^\s*\|.*\|\s*$/m.test(body)) problems.push('contains table');
+  if (PROMO_PHRASES.test(title + '\n' + body)) problems.push('promotional phrase');
+  if (/\*\*|__/.test(body)) problems.push('contains bold');
+  if (/^\s*([-*]|\d+\.)\s+\S/m.test(body)) problems.push('contains bullets/list');
+
+  // Rulebook section 4.2: no link of any kind in the post (links live only in the First Comment)
+  if (MD_LINK.test(body)) problems.push('markdown link in body');
+  MD_LINK.lastIndex = 0;
+  if (/https?:\/\/|\bwww\.|\b[a-z0-9-]+\.(com|org|net|io|in|co|gov|edu)\b/i.test(title + '\n' + body)) {
+    problems.push('link or domain in title/body');
+  }
+  if (ctx.reportUrl && body.includes(ctx.reportUrl)) problems.push('report URL in body');
+
+  // Closing question: last paragraph, exactly one question
+  const last = body.trim().split(/\n\s*\n/).pop() ?? '';
+  if (!/\?\s*$/.test(last)) problems.push('body does not end with a question');
+  if ((last.match(/\?/g) ?? []).length !== 1) problems.push('closing paragraph must hold exactly one question');
+  if (wordCount(last) > 40) problems.push('closing question over 40 words');
+
+  // First comment
+  if (c.firstComment !== undefined) {
+    if (c.firstComment.length > 300) problems.push(`first comment ${c.firstComment.length} chars (max 300)`);
+    if (ctx.reportUrl && (c.firstComment.split(ctx.reportUrl).length - 1) !== 1) {
+      problems.push('first comment must contain the report URL exactly once');
+    }
+  }
+
+  // Never reuse text on another account or subreddit
+  for (const p of ctx.previous ?? []) {
+    if (norm(p.title) === norm(title) || norm(p.body).slice(0, 80) === norm(body).slice(0, 80)) {
+      problems.push('duplicates a previously generated post');
+      break;
+    }
+  }
   return problems;
 }
 
+function loadPrevious(): Array<{ title: string; body: string }> {
+  if (!fs.existsSync(OUTPUT_DIR)) return [];
+  const out: Array<{ title: string; body: string }> = [];
+  for (const f of fs.readdirSync(OUTPUT_DIR)) {
+    if (!f.endsWith('-post.json')) continue;
+    try {
+      const j = JSON.parse(fs.readFileSync(path.join(OUTPUT_DIR, f), 'utf8'));
+      if (j.title && j.body) out.push({ title: j.title, body: j.body });
+    } catch { /* skip unreadable */ }
+  }
+  return out;
+}
+
 export async function generateRedditPost(params: {
-  topic: string;
-  reportContext?: string;
-  withImage?: boolean;   // default true
+  reportTitle: string;
+  reportUrl: string;
   maxAttempts?: number;
 }): Promise<RedditPostContent> {
   const maxAttempts = params.maxAttempts ?? 3;
   const prompt = buildRedditTextPrompt(params);
+  const previous = loadPrevious();
 
-  let parsed: { title: string; body: string; imagePrompt: string } | null = null;
+  let parsed: ReturnType<typeof parseRedditText> | null = null;
   for (let attempt = 1; attempt <= maxAttempts && !parsed; attempt++) {
     try {
-      console.log(`   [reddit] Generating text for "${params.topic}" (attempt ${attempt})...`);
+      console.log(`   [reddit] Generating "${params.reportTitle}" (attempt ${attempt})...`);
       const candidate = parseRedditText(await runChatGptPrompt(prompt));
-      const problems = validateRedditContent(candidate);
+      const problems = validateRedditContent(candidate, { reportUrl: params.reportUrl, previous });
       if (problems.length) {
-        console.warn(`   ⚠️ [reddit] rejected: ${problems.join(', ')}`);
+        console.warn(`   ⚠️ [reddit] rejected: ${problems.join('; ')}`);
         continue;
       }
       parsed = candidate;
@@ -115,22 +177,11 @@ export async function generateRedditPost(params: {
   }
   if (!parsed) throw new Error(`Reddit text generation failed after ${maxAttempts} attempts`);
 
-  const result: RedditPostContent = { ...parsed };
-  if (params.withImage !== false) {
-    console.log('   [reddit] Generating POV image...');
-    result.imagePath = await generateSocialPostImageLocalOnly({
-      title: params.topic,
-      accountHandle: REDDIT_IMAGE_ACCOUNT,
-      outputDir: OUTPUT_DIR,
-      customPrompt: buildRedditImagePrompt(parsed.imagePrompt),
-    });
-  }
+  // Rulebook section 5: the source comment carries the report URL with the Reddit UTM (added here, never by the model).
+  parsed.firstComment = injectUTM(parsed.firstComment, UTM_PARAMS.Reddit);
 
+  const result: RedditPostContent = { ...parsed, reportTitle: params.reportTitle, reportUrl: params.reportUrl };
   fs.mkdirSync(OUTPUT_DIR, { recursive: true });
-  fs.writeFileSync(
-    path.join(OUTPUT_DIR, `${Date.now()}-post.json`),
-    JSON.stringify({ topic: params.topic, ...result }, null, 2),
-    'utf8',
-  );
+  fs.writeFileSync(path.join(OUTPUT_DIR, `${Date.now()}-post.json`), JSON.stringify(result, null, 2), 'utf8');
   return result;
 }

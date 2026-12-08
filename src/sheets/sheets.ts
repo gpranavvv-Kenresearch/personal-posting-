@@ -11,6 +11,15 @@ import { google } from 'googleapis';
 import 'dotenv/config';
 import { MAIN_SHEET_ID } from '../config/sheetIds.js';
 import { guardSheetsClient } from '../config/tabGuard.js';
+import {
+  getIndividualPlatformRow,
+  getIndividualPlatformRows,
+  isIndividualPlatformKey,
+  resolveIndividualPlatformKey,
+  saveIndividualPlatformPdfPath,
+  saveIndividualPlatformResult,
+  type IndividualPlatformKey,
+} from './individualPlatformSheets.js';
 
 // ──── History-safe helpers ──────────────────────────────────────────────────
 
@@ -57,11 +66,16 @@ const RSS_EXTRACTION_SHEET_NAME = 'RSS Extraction';
 // per row), content generated via ChatGPT, sent via Outlook. Separate from
 // the New Logic-reuse newsletter path in the "New Logic (Outlook)" section
 // further down, which sends already-generated blog content instead.
-const NEWSLETTER_CAMPAIGN_SHEET_ID = MAIN_SHEET_ID;
+// The Newsletter / Sample Report Leads / Newsletter Log tabs live in the old "Agentic Distribution" spreadsheet, not in the
+// Hermes master (MAIN_SHEET_ID since 2026-12). Same ID as logTab.ts SHEET_ID; override with NEWSLETTER_SHEET_ID.
+const NEWSLETTER_CAMPAIGN_SHEET_ID = process.env.NEWSLETTER_SHEET_ID || '1p_N3zzJbUx-7t8sjuAtbQsHaUfVmYxytQU_gDd2MGwQ';
 const NEWSLETTER_CAMPAIGN_SHEET_NAME = 'Newsletter';
 
 // Helper to get sheet config based on platform
-function getSheetConfig(platform?: 'social' | 'blog' | 'pool' | 'newLogic' | 'rssExtraction' | 'newsletterCampaign'): { id: string; name: string } {
+function getSheetConfig(platform?: 'social' | 'blog' | 'pool' | 'newLogic' | 'rssExtraction' | 'newsletterCampaign' | 'platformContent'): { id: string; name: string } {
+  if (platform === 'platformContent') {
+    return { id: MAIN_SHEET_ID, name: 'Platform Content' };
+  }
   if (platform === 'blog') {
     return { id: BLOG_SHEET_ID, name: BLOG_SHEET_NAME };
   }
@@ -84,11 +98,12 @@ function getSheetConfig(platform?: 'social' | 'blog' | 'pool' | 'newLogic' | 'rs
 const SHEET_ID   = SOCIAL_SHEET_ID;
 const SHEET_NAME = SOCIAL_SHEET_NAME;
 
-export type SheetType = 'social' | 'blog' | 'pool' | 'newLogic' | 'rssExtraction';
+export type SheetType = 'social' | 'blog' | 'pool' | 'newLogic' | 'rssExtraction' | 'platformContent';
 
 export interface SheetRow {
   rowIndex: number;         // 1-based row index in sheet (for updates)
   sheetType?: SheetType;
+  platformSheetKey?: IndividualPlatformKey;
   title: string;
   seedKeyword?: string;     // keyword for hashtags/SEO (e.g., "logistics", "robotics")
   descriptionTitle?: string; // alternative/meta description title for blogs
@@ -1296,6 +1311,15 @@ export async function savePostingResult(
     xBatch?: string;
   }
 ): Promise<void> {
+  await saveIndividualPlatformResult('x', row.rowIndex, {
+    url: result.xPostUrl,
+    status: result.xStatus,
+    error: result.xError,
+    batch: result.xBatch,
+    post: result.xPost,
+  });
+  return;
+
   const sheets = await getSheetsClient();
   const colMap = await getColumnMap(sheets);
 
@@ -1391,6 +1415,13 @@ export async function saveUnifiedFbResult(
   row: SheetRow,
   result: { post: string; postUrl: string; status: string; error?: string; batch?: string }
 ): Promise<void> {
+  if (process.env.LEGACY_SHARED_SHEETS !== '1') {
+    await saveIndividualPlatformResult('facebook', row.rowIndex, {
+      url: result.postUrl, status: result.status, error: result.error, batch: result.batch, post: result.post,
+    });
+    return;
+  }
+
   const sheets = await getSheetsClient();
   const colMap = await getColumnMap(sheets);
 
@@ -1438,6 +1469,13 @@ export async function saveUnifiedTumblrResult(
   row: SheetRow,
   result: { post: string; postUrl: string; status: string; error?: string; batch?: string }
 ): Promise<void> {
+  if (process.env.LEGACY_SHARED_SHEETS !== '1') {
+    await saveIndividualPlatformResult('tumblr', row.rowIndex, {
+      url: result.postUrl, status: result.status, error: result.error, batch: result.batch, post: result.post,
+    });
+    return;
+  }
+
   const sheets = await getSheetsClient();
   const colMap = await getColumnMap(sheets);
 
@@ -1481,6 +1519,13 @@ export async function saveUnifiedLinkedInResult(
   row: SheetRow,
   result: { post: string; postUrl: string; status: string; error?: string; batch?: string }
 ): Promise<void> {
+  if (process.env.LEGACY_SHARED_SHEETS !== '1') {
+    await saveIndividualPlatformResult('linkedin', row.rowIndex, {
+      url: result.postUrl, status: result.status, error: result.error, batch: result.batch, post: result.post,
+    });
+    return;
+  }
+
   const sheets = await getSheetsClient();
   const colMap = await getColumnMap(sheets);
 
@@ -1530,6 +1575,11 @@ export async function saveLinkedinCarouselResult(
   rowIndex: number,
   result: { postUrl: string; status: string; error?: string }
 ): Promise<void> {
+  await saveIndividualPlatformResult('linkedin', rowIndex, {
+    url: result.postUrl, status: result.status, error: result.error, batch: 'Carousel',
+  });
+  return;
+
   const sheets = await getSheetsClient();
   const colMap = await getColumnMap(sheets);
 
@@ -1556,6 +1606,11 @@ export async function saveUnifiedMediumResult(
   row: SheetRow,
   result: { post: string; postUrl: string; status: string; error?: string; batch?: string }
 ): Promise<void> {
+  await saveIndividualPlatformResult('medium', row.rowIndex, {
+    url: result.postUrl, status: result.status, error: result.error, batch: result.batch,
+  });
+  return;
+
   const sheets = await getSheetsClient();
   // Medium is exclusively backed by the New Logic tab.
   const sheetConfig = getSheetConfig('newLogic');
@@ -1585,6 +1640,11 @@ export async function saveUnifiedLinkmateResult(
   row: SheetRow,
   result: { content: string; postUrl: string; status: string; error?: string; batch?: string; lastPosted?: string }
 ): Promise<void> {
+  await saveIndividualPlatformResult('linkmate', row.rowIndex, {
+    url: result.postUrl, status: result.status, error: result.error, batch: result.batch,
+  });
+  return;
+
   const sheets = await getSheetsClient();
   const sheetConfig = getSheetConfig(row.sheetType ?? 'blog');
   const colMap = await getColumnMap(sheets, sheetConfig.id, sheetConfig.name);
@@ -1612,8 +1672,13 @@ export async function saveUnifiedLinkmateResult(
 
 export async function saveUnifiedGoogleSiteResult(
   row: SheetRow,
-  result: { post: string; postUrl: string; status: string; error?: string; batch?: string }
+  result: { post?: string; postUrl: string; slug?: string; status: string; error?: string; batch?: string }
 ): Promise<void> {
+  await saveIndividualPlatformResult('googleSites', row.rowIndex, {
+    url: result.postUrl, status: result.status, error: result.error, batch: result.batch, post: result.post,
+  });
+  return;
+
   const sheets = await getSheetsClient();
   // Google Sites is exclusively backed by the New Logic tab.
   const sheetConfig = getSheetConfig('newLogic');
@@ -1641,7 +1706,8 @@ export async function saveUnifiedGoogleSiteResult(
  * Fetch a single row by its Google Sheet row number (1-based, row 1 = header).
  * e.g. rowIndex=15 returns the data in sheet row 15.
  */
-export async function getSheetRowByIndex(rowIndex: number, sheetType: SheetType): Promise<SheetRow | null> {
+export async function getSheetRowByIndex(rowIndex: number, sheetType: SheetType | IndividualPlatformKey): Promise<SheetRow | null> {
+  if (isIndividualPlatformKey(sheetType)) return getIndividualPlatformRow(sheetType, rowIndex);
   const sheets = await getSheetsClient();
   const config = getSheetConfig(sheetType);
   const colMap = await getColumnMap(sheets, config.id, config.name);
@@ -1693,6 +1759,11 @@ export async function saveLinkedinPulseResult(
   row: SheetRow,
   result: { postUrl: string; status: string; error?: string; batch?: string }
 ): Promise<void> {
+  await saveIndividualPlatformResult('linkedinPulse', row.rowIndex, {
+    url: result.postUrl, status: result.status, error: result.error, batch: result.batch,
+  });
+  return;
+
   const sheets = await getSheetsClient();
   const sheetConfig = getSheetConfig(row.sheetType ?? 'blog');
   const colMap = await getColumnMap(sheets, sheetConfig.id, sheetConfig.name);
@@ -2009,6 +2080,8 @@ export async function getUnassignedRowsAsSheetRows(limit: number = 15, sheetType
 // ──── Get rows for continuous reposting (priority-based) ──────────────────
 
 export async function getRowsForContinuousXPosting(limit: number = 15): Promise<SheetRow[]> {
+  return getIndividualPlatformRows('x', limit);
+
   const sheets = await getSheetsClient();
   const colMap = await getColumnMap(sheets);
   const res = await withRetry(() => sheets.spreadsheets.values.get({
@@ -2025,6 +2098,8 @@ export async function getRowsForContinuousXPosting(limit: number = 15): Promise<
 }
 
 export async function getRowsForContinuousFbPosting(limit: number = 15): Promise<SheetRow[]> {
+  return getIndividualPlatformRows('facebook', limit);
+
   const sheets = await getSheetsClient();
   const colMap = await getColumnMap(sheets);
   const res = await withRetry(() => sheets.spreadsheets.values.get({
@@ -2035,6 +2110,8 @@ export async function getRowsForContinuousFbPosting(limit: number = 15): Promise
 }
 
 export async function getRowsForContinuousLiPosting(limit: number = 15): Promise<SheetRow[]> {
+  return getIndividualPlatformRows('linkedin', limit);
+
   const sheets = await getSheetsClient();
   const colMap = await getColumnMap(sheets);
   const res = await withRetry(() => sheets.spreadsheets.values.get({
@@ -2045,6 +2122,8 @@ export async function getRowsForContinuousLiPosting(limit: number = 15): Promise
 }
 
 export async function getRowsForContinuousTumblrPosting(limit: number = 15): Promise<SheetRow[]> {
+  return getIndividualPlatformRows('tumblr', limit);
+
   const sheets = await getSheetsClient();
   const colMap = await getColumnMap(sheets);
   const res = await withRetry(() => sheets.spreadsheets.values.get({
@@ -2109,6 +2188,8 @@ export async function getRowsNeedingSocialSlot(slot: 1 | 2, limit: number): Prom
  *  and text LI flows share one dedicated completion marker; X's own image
  *  posting still uses "Images URL", untouched.) */
 export async function getRowsNeedingLinkedinImagePost(limit: number): Promise<SheetRow[]> {
+  return getIndividualPlatformRows('linkedin', limit, { requireImage: true });
+
   const sheets = await getSheetsClient();
   const colMap = await getColumnMap(sheets);
 
@@ -2149,6 +2230,12 @@ export async function saveSocialSlotResult(
   platformDisplayName: string,
   result: { url: string; status: string; error?: string; batch?: string }
 ): Promise<void> {
+  const individualKey = resolveIndividualPlatformKey(platformDisplayName);
+  if (individualKey) {
+    await saveIndividualPlatformResult(individualKey, rowIndex, result);
+    return;
+  }
+
   const sheets = await getSheetsClient();
   const colMap = await getColumnMap(sheets);
   const today = new Date().toISOString().split('T')[0];
@@ -2208,6 +2295,9 @@ export type PlatformColumnName = keyof typeof PLATFORM_COLUMNS;
 
 /** opts.requireImage: only pick rows that already have an "Images URL" — the image check happens WHILE picking, so a platform that needs images (Instagram) gets `limit` image rows instead of the image rows among the first `limit` unposted ones. */
 export async function getRowsNeedingPlatformColumn(platform: PlatformColumnName, limit: number, opts: { requireImage?: boolean } = {}): Promise<SheetRow[]> {
+  const individualKey = resolveIndividualPlatformKey(platform);
+  if (individualKey) return getIndividualPlatformRows(individualKey, limit, opts);
+
   const cols = PLATFORM_COLUMNS[platform];
   const sheets = await getSheetsClient();
   const colMap = await getColumnMap(sheets);
@@ -2255,6 +2345,12 @@ export async function savePlatformColumnResult(
   platform: PlatformColumnName,
   result: { url: string; status: string; error?: string; batch?: string; post?: string }
 ): Promise<void> {
+  const individualKey = resolveIndividualPlatformKey(platform);
+  if (individualKey) {
+    await saveIndividualPlatformResult(individualKey, rowIndex, result);
+    return;
+  }
+
   const cols = PLATFORM_COLUMNS[platform];
   const sheets = await getSheetsClient();
   const colMap = await getColumnMap(sheets);
@@ -3189,13 +3285,13 @@ export async function appendSocialMediaFeedRows(rows: SocialMediaFeedRow[]): Pro
 // "Blog URL 1" shared columns, written via saveSlotResult() (not its own
 // dedicated Medium Status/Post URL columns).
 export async function getRowsForContinuousMediumPosting(limit: number = 25): Promise<SheetRow[]> {
-  return getRowsNeedingSlot(1, limit);
+  return getIndividualPlatformRows('medium', limit);
 }
 
 // archive.org and MediaFire both use New Logic slot 3 ("Blog Platform 3"/"Blog
 // URL 3"), shared with HackMD/WordPress/Dev.to/4shared/Telegraph.
 export async function getRowsForContinuousArchiveOrgPosting(limit: number = 15): Promise<SheetRow[]> {
-  return getRowsNeedingSlot(3, limit);
+  return getIndividualPlatformRows('archiveOrg', limit);
 }
 
 export async function getRowsForContinuousFigsharePosting(limit: number = 15): Promise<SheetRow[]> {
@@ -3203,11 +3299,11 @@ export async function getRowsForContinuousFigsharePosting(limit: number = 15): P
 }
 
 export async function getRowsForContinuousMediaFirePosting(limit: number = 15): Promise<SheetRow[]> {
-  return getRowsNeedingSlot(3, limit);
+  return getIndividualPlatformRows('mediaFire', limit);
 }
 
 export async function getRowsForContinuousLinkmatePosting(limit: number = 15): Promise<SheetRow[]> {
-  return getRowsNeedingSlot(1, limit);
+  return getIndividualPlatformRows('linkmate', limit);
 }
 
 export async function getRowsForContinuousDevtoPosting(limit: number = 15): Promise<SheetRow[]> {
@@ -3220,11 +3316,11 @@ export async function getRowsForContinuousDevtoPosting(limit: number = 15): Prom
 // saveSlotResult() (not its own dedicated Google Site Status/Post URL
 // columns).
 export async function getRowsForContinuousGoogleSitePosting(limit: number = 25): Promise<SheetRow[]> {
-  return getRowsNeedingSlot(2, limit);
+  return getIndividualPlatformRows('googleSites', limit);
 }
 
 export async function getRowsForContinuousLinkedinPulsePosting(limit: number = 15): Promise<SheetRow[]> {
-  return getRowsNeedingSlot(2, limit);
+  return getIndividualPlatformRows('linkedinPulse', limit);
 }
 
 export async function getRowsForContinuousCalisthenicsPosting(limit: number = 15): Promise<SheetRow[]> {
@@ -3455,6 +3551,11 @@ function buildUpdates(
 // ──── Write PDF / PPTX file paths back to the sheet ────────────────────────
 
 export async function savePdfPath(row: SheetRow, pdfPath: string, pptxPath?: string, sheetType: SheetType = 'blog'): Promise<void> {
+  if (row.platformSheetKey) {
+    await saveIndividualPlatformPdfPath(row.platformSheetKey, row.rowIndex, pdfPath);
+    return;
+  }
+
   const sheets = await getSheetsClient();
   const sheetConfig = getSheetConfig(sheetType);
   const colMap = await getColumnMap(sheets, sheetConfig.id, sheetConfig.name);
@@ -3716,7 +3817,7 @@ async function pickRowsByEmptyStatus(
 }
 
 export async function getRowsForContinuousBloggerPosting(limit: number = 15, _minRowIndex: number = 0): Promise<SheetRow[]> {
-  return getRowsNeedingSlot(1, limit);
+  return getIndividualPlatformRows('blogger', limit);
 }
 
 export async function saveUnifiedSubstackResult(
@@ -3773,7 +3874,7 @@ export async function getRowsReadyForHackmd(limit: number = 15): Promise<SheetRo
 }
 
 export async function getRowsForContinuousHackmdPosting(limit: number = 15): Promise<SheetRow[]> {
-  return getRowsNeedingSlot(3, limit);
+  return getIndividualPlatformRows('hackmd', limit);
 }
 
 // Telegraph is a long-form blog platform, not a social-media one — it was
@@ -3829,6 +3930,13 @@ export async function saveUnifiedBloggerResult(
   row: SheetRow,
   result: { postUrl: string; status: string; error?: string; batch?: string }
 ): Promise<void> {
+  if (process.env.LEGACY_SHARED_SHEETS !== '1') {
+    await saveIndividualPlatformResult('blogger', row.rowIndex, {
+      url: result.postUrl, status: result.status, error: result.error, batch: result.batch,
+    });
+    return;
+  }
+
   const sheets = await getSheetsClient();
   const sheetConfig = getSheetConfig(row.sheetType ?? 'blog');
   const colMap = await getColumnMap(sheets, sheetConfig.id, sheetConfig.name);
@@ -3868,6 +3976,13 @@ export async function saveUnifiedHackmdResult(
   row: SheetRow,
   result: { postUrl: string; status: string; error?: string; batch?: string }
 ): Promise<void> {
+  if (process.env.LEGACY_SHARED_SHEETS !== '1') {
+    await saveIndividualPlatformResult('hackmd', row.rowIndex, {
+      url: result.postUrl, status: result.status, error: result.error, batch: result.batch,
+    });
+    return;
+  }
+
   const sheets = await getSheetsClient();
   const sheetConfig = getSheetConfig(row.sheetType ?? 'blog');
   const colMap = await getColumnMap(sheets, sheetConfig.id, sheetConfig.name);
@@ -3944,13 +4059,18 @@ export async function saveUnifiedPatreonResult(
 // ──── Notion Blog Posting ─────────────────────────────────────────────────────
 
 export async function getRowsForContinuousNotionPosting(limit: number = 15): Promise<SheetRow[]> {
-  return getRowsNeedingSlot(2, limit);
+  return getIndividualPlatformRows('notion', limit);
 }
 
 export async function saveUnifiedNotionResult(
   row: SheetRow,
   result: { postUrl: string; status: string; error?: string; batch?: string }
 ): Promise<void> {
+  await saveIndividualPlatformResult('notion', row.rowIndex, {
+    url: result.postUrl, status: result.status, error: result.error, batch: result.batch,
+  });
+  return;
+
   const sheets = await getSheetsClient();
   const sheetConfig = getSheetConfig(row.sheetType ?? 'blog');
   const colMap = await getColumnMap(sheets, sheetConfig.id, sheetConfig.name);
@@ -3972,13 +4092,18 @@ export async function saveUnifiedNotionResult(
 // ──── Note Blog Posting ────────────────────────────────────────────────────────
 
 export async function getRowsForContinuousNotePosting(limit: number = 15): Promise<SheetRow[]> {
-  return pickRowsByEmptyStatus(['Note Status', 'note status', 'NoteStatus'], 'Note', limit, 'newLogic');
+  return getIndividualPlatformRows('note', limit);
 }
 
 export async function saveUnifiedNoteResult(
   row: SheetRow,
   result: { postUrl: string; status: string; error?: string; batch?: string }
 ): Promise<void> {
+  await saveIndividualPlatformResult('note', row.rowIndex, {
+    url: result.postUrl, status: result.status, error: result.error, batch: result.batch,
+  });
+  return;
+
   const sheets = await getSheetsClient();
   const sheetConfig = getSheetConfig(row.sheetType ?? 'blog');
   const colMap = await getColumnMap(sheets, sheetConfig.id, sheetConfig.name);
@@ -4114,13 +4239,18 @@ export async function saveUnifiedRaindropResult(
 // ──── Pearltrees Posting ────────────────────────────────────────────────────────
 
 export async function getRowsForContinuousPearltreesPosting(limit: number = 15): Promise<SheetRow[]> {
-  return pickRowsByEmptyStatus(['Pearltrees Status', 'pearltrees status', 'PearltreesStatus'], 'Pearltrees', limit, 'social');
+  return getIndividualPlatformRows('pearltrees', limit);
 }
 
 export async function saveUnifiedPearltreesResult(
   row: SheetRow,
   result: { postUrl: string; status: string; error?: string; batch?: string }
 ): Promise<void> {
+  await saveIndividualPlatformResult('pearltrees', row.rowIndex, {
+    url: result.postUrl, status: result.status, error: result.error, batch: result.batch,
+  });
+  return;
+
   const sheets = await getSheetsClient();
   const sheetConfig = getSheetConfig(row.sheetType ?? 'social');
   const colMap = await getColumnMap(sheets, sheetConfig.id, sheetConfig.name);
@@ -4146,13 +4276,18 @@ export async function saveUnifiedPearltreesResult(
 // "Blog Platform 2"/"Blog URL 2" shared columns, written via
 // saveSlotResult() (not its own dedicated PdfHost Status/Post URL columns).
 export async function getRowsForContinuousPdfhostPosting(limit: number = 15): Promise<SheetRow[]> {
-  return getRowsNeedingSlot(2, limit);
+  return getIndividualPlatformRows('pdfhost', limit);
 }
 
 export async function saveUnifiedPdfhostResult(
   row: SheetRow,
   result: { postUrl: string; status: string; error?: string; batch?: string }
 ): Promise<void> {
+  await saveIndividualPlatformResult('pdfhost', row.rowIndex, {
+    url: result.postUrl, status: result.status, error: result.error, batch: result.batch,
+  });
+  return;
+
   const sheets = await getSheetsClient();
   const sheetConfig = getSheetConfig(row.sheetType ?? 'newLogic');
   const colMap = await getColumnMap(sheets, sheetConfig.id, sheetConfig.name);
@@ -4210,13 +4345,18 @@ export async function saveUnifiedScribdResult(
 // URL 3" shared columns, written via saveSlotResult() (not its own
 // dedicated 4shared Status/Post URL columns).
 export async function getRowsForContinuousFourSharedPosting(limit: number = 15): Promise<SheetRow[]> {
-  return getRowsNeedingSlot(3, limit);
+  return getIndividualPlatformRows('fourShared', limit);
 }
 
 export async function saveUnifiedFourSharedResult(
   row: SheetRow,
   result: { postUrl: string; status: string; error?: string; batch?: string }
 ): Promise<void> {
+  await saveIndividualPlatformResult('fourShared', row.rowIndex, {
+    url: result.postUrl, status: result.status, error: result.error, batch: result.batch,
+  });
+  return;
+
   const sheets = await getSheetsClient();
   const sheetConfig = getSheetConfig(row.sheetType ?? 'newLogic');
   const colMap = await getColumnMap(sheets, sheetConfig.id, sheetConfig.name);
@@ -4280,19 +4420,24 @@ export async function saveUnifiedMastodonResult(
 // Velog Status/Post URL columns).
 
 export async function getRowsForContinuousVelogPosting(limit: number = 15): Promise<SheetRow[]> {
-  return getRowsNeedingSlot(1, limit);
+  return getIndividualPlatformRows('velog', limit);
 }
 
 // ──── Coda Posting ─────────────────────────────────────────────────────────────
 
 export async function getRowsForContinuousCodaPosting(limit: number = 15): Promise<SheetRow[]> {
-  return getRowsNeedingSlot(1, limit);
+  return getIndividualPlatformRows('coda', limit);
 }
 
 export async function saveUnifiedCodaResult(
   row: SheetRow,
   result: { postUrl: string; status: string; error?: string; batch?: string }
 ): Promise<void> {
+  await saveIndividualPlatformResult('coda', row.rowIndex, {
+    url: result.postUrl, status: result.status, error: result.error, batch: result.batch,
+  });
+  return;
+
   const sheets = await getSheetsClient();
   const sheetConfig = getSheetConfig(row.sheetType ?? 'blog');
   const colMap = await getColumnMap(sheets, sheetConfig.id, sheetConfig.name);
@@ -4373,7 +4518,7 @@ export async function saveUnifiedParagraphResult(
 // Blogger, Coda, Medium and Velog — see getRowsNeedingSlot / saveSlotResult.
 
 export async function getRowsForContinuousMataroaPosting(limit: number = 15): Promise<SheetRow[]> {
-  return getRowsNeedingSlot(1, limit);
+  return getIndividualPlatformRows('mataroa', limit);
 }
 
 // ──── New Logic: slot result writer ────────────────────────────────────────
@@ -4407,6 +4552,12 @@ export async function saveSlotResult(
   platformDisplayName: string,
   result: { url: string; status: string; error?: string; batch?: string }
 ): Promise<void> {
+  const individualKey = resolveIndividualPlatformKey(platformDisplayName);
+  if (individualKey) {
+    await saveIndividualPlatformResult(individualKey, rowIndex, result);
+    return;
+  }
+
   const sheets = await getSheetsClient();
   const sheetConfig = getSheetConfig('newLogic');
   const colMap = await getColumnMap(sheets, sheetConfig.id, sheetConfig.name);
